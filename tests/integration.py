@@ -123,7 +123,11 @@ def verify_center(call, slow_test):
     call("data/access", dict(revision=0, policy=grant), "member", 403)
     selection = dict(id=ident, version=1)
     call("data/preview", dict(selection, sql="invalid"), "member", 400)
+    call("data/profile", dict(selection, region="华北"), "member", 400)
+    profile = call("data/profile", selection, "member")
     rows = call("data/preview", selection, "member")["rows"]
+    assert profile["rows"] == len(rows) and profile["limit"] == 10000
+    assert all(col["distinctValues"] == 1 for col in profile["columns"] if col["field"]["key"] in ["region","channel"])
     assert 0 < len(rows) <= 20 and all(r["region"] == "华东" and r["channel"] == "线上" for r in rows)
     lib = call("metrics", sid="manager")
     assert len(lib["current"]) == 10
@@ -172,6 +176,8 @@ def verify_center(call, slow_test):
     call("explore", q, "member", 403)
     call("data/preview", selection, "member", 403)
     call("data/preview", selection, "manager", 409)
+    call("data/profile", selection, "member", 403)
+    call("data/profile", selection, "manager", 409)
     call("data/access", dict(revision=0, policy=dict(grant, subject="USER", member=104, enabled=False)), "manager")
     call("data", sid="member", expected=403)
     print("连接引用、版本并发、发布、权限继承与个人停用验证通过")

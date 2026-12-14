@@ -61,7 +61,8 @@ class ContractTest {
 			Map.entry("POST /reports/run", "analytics:report:run"),
 			Map.entry("POST /reports/export", "analytics:report:export"),
 			Map.entry("POST /reports/subscribe", "analytics:report:subscribe"));
-		assertThat(entries.entrySet()).contains(Map.entry("GET /operations", "analytics:ops:read"),
+		assertThat(entries.entrySet()).contains(Map.entry("POST /data/profile", "analytics:data:profile"),
+			Map.entry("GET /operations", "analytics:ops:read"),
 			Map.entry("POST /operations/model", "analytics:model:manage"),
 			Map.entry("POST /jobs", "analytics:run:submit"),
 			Map.entry("POST /jobs/status", "analytics:run:read"),

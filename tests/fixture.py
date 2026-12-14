@@ -36,6 +36,7 @@ class Fixture(BaseHTTPRequestHandler):
             perms += [
                 "data:read",
                 "data:preview",
+                "data:profile",
                 "access:manage",
                 "data:manage",
                 "metric:read",

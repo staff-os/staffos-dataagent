@@ -43,6 +43,8 @@ def verify(page, origin):
     expect(frame.get_by_role("status").first).to_contain_text("连接成功")
     click("关闭")
     click("数据集")
+    click("运行质量检查")
+    expect(frame.locator(".quality-state")).to_contain_text("可见记录")
     click("预览")
     expect(frame.get_by_role("dialog").locator("tbody tr").first).to_be_visible()
     click("关闭")

@@ -46,7 +46,7 @@ class DataController {
 		boolean manage = actor.steward() && actor.has("data:manage");
 		boolean authorize = actor.steward() && actor.has("access:manage");
 		var result = Map
-			.<String, Object> of("canManage", manage, "canAuthorize", authorize, "canPreview", actor.has("data:preview"), "bindings",
+			.<String, Object> of("canManage", manage, "canAuthorize", authorize, "canPreview", actor.has("data:preview"), "canProfile", actor.has("data:profile") && actor.has("data:preview"), "bindings",
 				manage ? warehouse.bindings(actor.tenant()) : List.of(), "sources", manage ? datasets.sources(actor.tenant()) : List.of(), "datasets",
 				datasets.visible(actor), "policies", authorize ? meta.list(actor.tenant(), "policy", Policy.class) : List.of(), "limits",
 				authorize
@@ -55,6 +55,16 @@ class DataController {
 					: Map.of());
 		confirm(request, actor);
 		return result;
+	}
+
+	@PostMapping("/data/profile")
+	ScopedView.Profile profile(@RequestBody Selection selection, HttpServletRequest request) {
+		return access.checked(request, actor -> {
+			actor.require("data:read");
+			var result = datasets.profile(actor, selection.id(), selection.version());
+			datasets.published(actor, selection.id(), selection.version());
+			return result;
+		});
 	}
 
 	@PostMapping("/data/preview")

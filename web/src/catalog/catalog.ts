@@ -1,0 +1,56 @@
+import type { Asset, Dataset, Definition, Field, Policy } from '../data'
+import type { Release } from '../metrics'
+
+export interface ColumnStats {
+  field: Field
+  missing: number
+  distinctValues: number
+  low: string | null
+  high: string | null
+}
+
+export interface Profile {
+  rows: number
+  version: number
+  checkedAt: string
+  limit: number
+  columns: ColumnStats[]
+}
+
+export function fieldChanges(old: Definition | undefined, next: Definition) {
+  const changes: string[] = []
+  if (!old) return [`首次发布，共 ${next.fields.length} 个字段`]
+  if (old.source !== next.source || old.view !== next.view) changes.push('更换来源视图')
+  if (old.name !== next.name) changes.push(`${old.name} → ${next.name}`)
+  for (const field of old.fields) {
+    const fresh = next.fields.find((f) => f.key === field.key)
+    if (!fresh) changes.push(`移除字段 · ${field.name}`)
+    else {
+      if (fresh.name !== field.name) changes.push(`${field.name} → ${fresh.name}`)
+      if (fresh.type !== field.type) changes.push(`${field.name} · 类型发生变化`)
+      if (fresh.role !== field.role) changes.push(`${field.name} · 角色发生变化`)
+    }
+  }
+  for (const fresh of next.fields) {
+    if (!old.fields.some((f) => f.key === fresh.key)) changes.push(`新增字段 · ${fresh.name}`)
+  }
+  if (!changes.length && old.fields.some((f, i) => f.key !== next.fields[i]?.key)) changes.push('调整字段顺序')
+  return changes
+}
+
+export function impact(asset: Asset<Dataset>, releases: Release[], policies: Asset<Policy>[]) {
+  const version = asset.body.version
+  return {
+    metrics: releases.filter((r) => r.spec.dataset === asset.id && r.spec.version === version),
+    policies: policies.filter((p) => p.body.enabled && p.body.datasets.includes(asset.id + '@' + version)),
+  }
+}
+
+export function hasChanges(asset: Asset<Dataset>) {
+  const { draft, published } = asset.body
+  return !!draft && fieldChanges(published, draft).length > 0
+}
+
+export function completeness(rows: number, missing: number) {
+  return rows ? ((1 - missing / rows) * 100).toFixed(2).replace(/\.00$/, '') + '%' : '—'
+}

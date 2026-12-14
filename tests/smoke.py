@@ -1,6 +1,7 @@
 """使用临时进程验证本地演示包，结束后释放端口。"""
 
 import os
+import re
 import time
 import socket
 import sys
@@ -11,7 +12,19 @@ from urllib.request import urlopen
 from playwright.sync_api import expect, sync_playwright
 
 
+def verify_routes():
+    # 本机代理与平台清单分开生效，新增接口时同时校验这两个入口。
+    config = Path("deploy/nginx.conf").read_text(encoding="utf8")
+    manifest = Path("src/main/resources/META-INF/platform-manifest.yaml").read_text(encoding="utf8")
+    route = re.search(r"location ~ (\S+) \{", config).group(1)
+    paths = re.findall(r"^\s+url: (\S+)$", manifest, re.M)
+    assert paths
+    for path in paths:
+        assert re.fullmatch(route, "/api/analytics" + path), path
+
+
 def verify(url):
+    verify_routes()
     with sync_playwright() as driver:
         browser = driver.chromium.launch()
         page = browser.new_page(viewport={"width": 1340, "height": 980})
@@ -58,6 +71,15 @@ def verify(url):
         click("测试连接")
         expect(frame.get_by_role("status").first).to_contain_text("连接成功")
         click("关闭")
+        click("数据集")
+        click("运行质量检查")
+        expect(page.locator(".quality-state")).to_contain_text("可见记录")
+        expect(page.get_by_role("meter").first).to_be_visible()
+        page.locator(".linkage").click()
+        page.get_by_placeholder("搜索指标或术语").fill("净额")
+        click("依赖关系")
+        expect(page.locator(".lineage")).to_contain_text("PAID@1")
+        expect(page.locator(".lineage")).to_contain_text("REFUND@1")
         click("数据集")
         click("预览")
         expect(frame.get_by_role("dialog").locator("tbody tr").first).to_be_visible()

@@ -1,0 +1,210 @@
+:root {
+  --canvas: #f5f7fa;
+  --paper: #fff;
+  --text: #172638;
+  --muted: #607087;
+  --accent: #126250;
+  --wash: #f3f8f7;
+  --border: #dfe6ea;
+  --active: #e3f2ed;
+  background: var(--canvas);
+  color: var(--text);
+  font-family: Inter, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+:root.dark {
+  --canvas: #141c25;
+  --paper: #1b2734;
+  --text: #e3ebf2;
+  --muted: #a6b9c8;
+  --accent: #83d8bc;
+  --wash: #1a3034;
+  --border: #334456;
+  --active: #21473f;
+}
+.workspace > .side {
+  padding: 22px 12px;
+  width: 196px;
+  background: var(--paper);
+  border-color: var(--border);
+}
+.workspace > .side div {
+  padding: 0 12px 12px;
+}
+.workspace > .side b {
+  font-size: 19px;
+  letter-spacing: -0.5px;
+}
+.workspace > .side button {
+  padding: 10px 12px;
+  margin: 2px 0;
+  font-size: 14px;
+  border-radius: 6px;
+  gap: 11px;
+}
+.side .nav-heading {
+  display: block;
+  padding: 20px 12px 7px;
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.workspace > .side [aria-current='page'],
+.data-toolbar [aria-pressed='true'] {
+  color: var(--accent);
+  background: var(--active);
+  font-weight: 600;
+}
+.workspace > main {
+  max-width: 1500px;
+  padding: 0 clamp(20px, 2.4vw, 44px);
+  min-width: 0;
+}
+.workspace .head {
+  margin: 27px 0 23px;
+  gap: 14px;
+}
+.workspace h1 {
+  font-size: 25px;
+  letter-spacing: -0.02em;
+  font-weight: 650;
+}
+.workspace h2 {
+  font-size: 16px;
+}
+.workspace .sheet {
+  background: var(--paper);
+  border-color: var(--border);
+  border-radius: 9px;
+}
+.workspace .center th {
+  background: var(--wash);
+  font-size: 12px;
+  font-weight: 550;
+  letter-spacing: 0.02em;
+  color: var(--muted);
+}
+.workspace .center td,
+.workspace .center th {
+  border-color: var(--border);
+  padding: 12px 16px;
+}
+.workspace .center td {
+  font-size: 13px;
+}
+.workspace .center tbody tr:hover td {
+  background: var(--wash);
+}
+.workspace .center tbody tr.picked td {
+  background: var(--active);
+}
+.workspace .center .picked button[aria-pressed] {
+  color: var(--accent);
+  font-weight: 650;
+}
+.workspace .center td button {
+  font-size: 13px;
+}
+.workspace .center p:not([role]) {
+  color: var(--muted);
+}
+.workspace .center :is(select, input:not([type='checkbox']), button) {
+  font-size: 13px;
+}
+.workspace .center :is(select, input:not([type='checkbox'])) {
+  min-width: 0;
+  max-width: 100%;
+  color: var(--text);
+  background: var(--paper);
+  border-color: var(--border);
+}
+.workspace button.primary {
+  background: #146752;
+  color: white;
+  border-color: #146752;
+}
+.workspace button.primary:hover:not(:disabled) {
+  background: #0d5141;
+}
+.workspace button:disabled {
+  opacity: 0.56;
+}
+.data-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 0 0 15px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.data-toolbar button {
+  background: none;
+  border: 0;
+  padding: 7px 12px;
+}
+.data-toolbar select {
+  margin-left: auto;
+}
+.review {
+  padding: 18px;
+  background: var(--wash);
+  border-radius: 8px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.review ul {
+  padding-left: 18px;
+  max-height: 100px;
+  overflow: auto;
+}
+@media (min-width: 901px) {
+  .workspace > .side {
+    position: sticky;
+    align-self: flex-start;
+    top: 0;
+    height: 100vh;
+    overflow: auto;
+  }
+}
+@media (max-width: 900px) {
+  .workspace > .side {
+    width: 100%;
+    padding: 8px 3%;
+    gap: 3px;
+  }
+  .workspace > .side button {
+    padding: 8px 10px;
+    margin: 0;
+    font-size: 13px;
+  }
+  .side .nav-heading {
+    display: none;
+  }
+  .workspace > main {
+    width: 94%;
+    padding: 0;
+  }
+  .workspace .head {
+    margin: 18px 0;
+  }
+  .workspace h1 {
+    font-size: 22px;
+  }
+  .workspace .controls {
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
+  .workspace .center th,
+  .workspace .center td {
+    padding: 11px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

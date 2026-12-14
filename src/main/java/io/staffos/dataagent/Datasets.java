@@ -173,7 +173,7 @@ class Datasets {
 			.anyMatch(d -> id.equals(d.draft().source()) || d.published() != null && id.equals(d.published().source()))) throw Metadata.conflict();
 	}
 
-	Preview preview(Actor actor, String id, int version) {
+	private <T> T inspect(Actor actor, String id, int version, Function<ScopedView, T> read) {
 		actor.require("data:preview");
 		var d = published(actor, id, version);
 		var scope = actor.scope();
@@ -187,16 +187,28 @@ class Datasets {
 				params.put("start", end.minusWeeks(2));
 				params.put("end", end);
 			}
-			var rows = table.jdbc().query("SELECT " + selected + " FROM " + table.name() + where + " LIMIT 20", params, (rs, index) -> {
+			String statement = "SELECT " + selected + " FROM " + table.name() + where;
+			return read.apply(new ScopedView(table, d.fields(), statement, params));
+		});
+	}
+
+	ScopedView.Profile profile(Actor actor, String id, int version) {
+		actor.require("data:profile");
+		return inspect(actor, id, version, view -> view.profile(version));
+	}
+
+	Preview preview(Actor actor, String id, int version) {
+		return inspect(actor, id, version, view -> {
+			var rows = view.table().jdbc().query(view.statement() + " LIMIT 20", view.parameters(), (rs, index) -> {
 				Map<String, Object> row = new LinkedHashMap<>();
 				int pos = 1;
-				for (Field f : d.fields()) {
+				for (Field f : view.fields()) {
 					String value = rs.getString(pos++);
 					row.put(f.key(), value != null && value.length() > 200 ? value.substring(0, 200) : value);
 				}
 				return row;
 			});
-			return new Preview(d.fields(), rows);
+			return new Preview(view.fields(), rows);
 		});
 	}
 }

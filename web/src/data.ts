@@ -8,7 +8,7 @@ export interface Policy {
   regions: string[]; channels: string[]; metrics: string[]; dimensions: string[]; datasets: string[]
 }
 export interface Directory {
-  canManage: boolean; canAuthorize: boolean; canPreview: boolean
+  canProfile: boolean; canManage: boolean; canAuthorize: boolean; canPreview: boolean
   bindings: { key: string; engine: string; schema: string; views: string[] }[]
   sources: Asset<Source>[]
   datasets: Asset<Dataset>[]
