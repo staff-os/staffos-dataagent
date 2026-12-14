@@ -18,6 +18,7 @@ export interface Catalog {
   source: 'demo' | 'postgresql'
   planner: 'rules' | 'llm'
   canAsk: boolean
+  reports: boolean
   spaces: boolean
   boards: boolean
   dialog: boolean

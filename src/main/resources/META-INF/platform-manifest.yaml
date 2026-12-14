@@ -3,7 +3,7 @@ product:
   key: analytics
   name: DataAgent 智能分析
   description: 销售周报、指标查询、区域与渠道下钻和智能问数
-  version: 0.7.0
+  version: 0.8.0
   productLine: DATA
   embedMode: iframe-sdk
   sort: 20
@@ -133,6 +133,26 @@ menus:
         type: API
         method: POST
         url: /works
+      - code: analytics:report:read
+        name: 查看报告订阅与提醒
+        type: API
+        method: GET
+        url: /reports
+      - code: analytics:report:run
+        name: 生成分析报告
+        type: API
+        method: POST
+        url: /reports/run
+      - code: analytics:report:export
+        name: 导出分析报告
+        type: API
+        method: POST
+        url: /reports/export
+      - code: analytics:report:subscribe
+        name: 维护个人订阅
+        type: API
+        method: POST
+        url: /reports/subscribe
 roleTemplates:
   - code: analytics:pilot_viewer
     name: 周报查看者

@@ -28,7 +28,7 @@ class Fixture(BaseHTTPRequestHandler):
         if sid != "viewer":
             perms += ["query:run", "chat:ask"]
         if sid in ("manager", "member", "reviewer"):
-            perms += ["data:read", "data:preview", "access:manage", "data:manage", "metric:read", "metric:edit", "metric:publish", "explore:run", "chat:plan", "chat:history", "run:rate", "board:read", "board:render", "board:edit", "space:read", "space:manage", "space:approve", "work:organize"]
+            perms += ["data:read", "data:preview", "access:manage", "data:manage", "metric:read", "metric:edit", "metric:publish", "explore:run", "chat:plan", "chat:history", "run:rate", "board:read", "board:render", "board:edit", "space:read", "space:manage", "space:approve", "work:organize", "report:read", "report:run", "report:export", "report:subscribe"]
         if sid == "missing":
             perms.remove("entry")
         data = {

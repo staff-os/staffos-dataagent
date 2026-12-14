@@ -207,6 +207,21 @@ def verify_boards(call):
     print("内置仪表板、联动、下钻与个人作品隔离验证通过")
 
 
+def verify_reports(call):
+    template = dict(title="销售周报",metric="NET@2",group="region",time="posted_day",cycle="WEEK",threshold=20)
+    result = call("reports/run",dict(template=template),"manager")
+    assert result["anomaly"] and result["result"]["total"]["value"] == 80000000
+    call("reports/run",dict(template=template),"analyst",403)
+    call("reports/run",dict(template=dict(template,group="tenant_id")),"manager",400)
+    sub = dict(template=template, enabled=True, hour=9)
+    saved = call("reports/subscribe",dict(revision=0, subscription=sub),"manager")
+    assert not call("reports",sid="reviewer")["subscriptions"]
+    change = dict(id=saved["id"],revision=1,subscription=dict(sub,enabled=False))
+    call("reports/subscribe",change,"reviewer",403)
+    call("reports/subscribe",change,"manager")
+    print("异常、报告权限与订阅隔离通过")
+
+
 def integration(directory):
     root = Path(directory).relative_to(Path.cwd()).as_posix()
     docker = ["docker"] if shutil.which("docker") else ["wsl", "-d", "Ubuntu-24.04", "--", "docker"]
@@ -278,6 +293,7 @@ DATAAGENT_POLICY_FILE=./{root}/policy.json
         verify_center(call)
         verify_dialog(call)
         verify_boards(call)
+        verify_reports(call)
         sql("INSERT INTO batches SELECT * FROM batches;")
         call("catalog", expected=409)
         sql("UPDATE batches SET complete=FALSE;")

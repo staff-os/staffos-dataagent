@@ -22,6 +22,7 @@ import io.staffos.dataagent.StaffAccess.Actor;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class ExplorerTest {
 	@Autowired Explorer explorer;
+	@Autowired Reports reports;
 	@Autowired Metadata meta;
 	@Autowired Semantics semantics;
 
@@ -29,7 +30,7 @@ class ExplorerTest {
 		var s = SalesScope.demo("华东,华北");
 		var scope = new SalesScope(1, uid, s.regions(), s.channels(), s.metrics(), s.dimensions(), true, true, true);
 		return new Actor(scope, null, Set.of("analytics:data:read", "analytics:data:manage", "analytics:metric:read", "analytics:metric:edit",
-			"analytics:metric:publish", "analytics:explore:run"), List.of(), true);
+			"analytics:metric:publish", "analytics:explore:run", "analytics:report:read", "analytics:report:run", "analytics:report:subscribe"), List.of(), true);
 	}
 
 	private final LocalDate end = LocalDate.of(2026, 12, 14);
@@ -66,6 +67,38 @@ class ExplorerTest {
 		assertThatThrownBy(() -> explorer.run(actor(11), query("NET@2", Map.of("region", "华南")))).isInstanceOf(ResponseStatusException.class);
 		assertThatThrownBy(() -> explorer.run(actor(11), query("NET@2", Map.of("tenant_id", "2")))).isInstanceOf(ResponseStatusException.class);
 		assertThatThrownBy(() -> explorer.run(actor(11), query("NET@1", Map.of()))).isInstanceOf(ResponseStatusException.class);
+	}
+
+	@Test
+	void reportsAndDelivery() throws Exception {
+		var a = actor(31);
+		var t = new Reports.Template("销售周报", "NET@2", "region", "posted_day", Reports.Cycle.WEEK, 20);
+		var report = reports.run(a, new Reports.Input(t, null, null));
+		assertThat(report.anomaly()).isTrue();
+		assertThat(report.summary()).contains("-20%");
+		for (boolean excel : List.of(true, false)) {
+			byte[] bytes = ReportFile.encode(report, excel);
+			assertThat(bytes.length).isGreaterThan(1000);
+			try (var in = new java.io.ByteArrayInputStream(bytes)) {
+				if (excel) {
+					try (var workbook = new org.apache.poi.xssf.usermodel.XSSFWorkbook(in)) {
+						assertThat(workbook.getSheetAt(0).getRow(0).getCell(0).getStringCellValue()).isEqualTo("销售周报");
+					}
+				} else {
+					try (var doc = new org.apache.poi.xwpf.usermodel.XWPFDocument(in)) {
+						assertThat(doc.getTables().get(0).getRows()).hasSize(4);
+					}
+				}
+			}
+		}
+		var sub = reports.subscribe(a, new Reports.Update(null, 0, new Reports.Subscription(t, true, 9)));
+		meta.deliver(end, 9);
+		meta.deliver(end, 10);
+		assertThat(reports.directory(a).notices()).containsExactly(new Reports.Notice(sub.id(), 1, end));
+		assertThat(reports.directory(actor(32)).notices()).isEmpty();
+		assertThat(reports.run(a, new Reports.Input(null, sub.id(), end)).summary()).isEqualTo(report.summary());
+		reports.subscribe(a, new Reports.Update(sub.id(), 1, new Reports.Subscription(t, false, 9)));
+		assertThat(reports.directory(a).notices()).isEmpty();
 	}
 
 	@Test

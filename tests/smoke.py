@@ -120,6 +120,23 @@ def verify(url):
         click("我的收藏")
         expect(frame.locator(".projects").last).to_contain_text("拖拽验收")
         click("销售周报")
+        click("智能报告")
+        click("生成报告")
+        expect(frame.locator(".paper h3").first).to_contain_text("80000000", timeout=15000)
+        expect(frame.locator(".paper .table").first).to_be_visible()
+        import zipfile
+        for label, ext, part in [("Word","docx","word/document.xml"),("Excel","xlsx","xl/workbook.xml")]:
+            with page.expect_download() as item:
+                click(label)
+            filename = "target/report."+ext
+            item.value.save_as(filename)
+            with zipfile.ZipFile(filename) as z:
+                assert part in z.namelist()
+        page.pdf(path="target/report.pdf",format="A4")
+        click("订阅报告")
+        click("暂停订阅")
+        expect(frame.get_by_role("button",name="恢复订阅").first).to_be_visible()
+        click("销售周报")
         page.set_viewport_size({"width": 390, "height": 840})
         page.wait_for_timeout(450)
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")

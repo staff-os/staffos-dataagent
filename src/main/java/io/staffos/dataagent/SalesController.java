@@ -41,7 +41,7 @@ class SalesController {
 
 	record Catalog(String topic, String source, String planner, List<Definition> metrics, List<Dimension> dimensions, List<String> regions,
 		List<String> channels, boolean canQuery, boolean canAsk,
-		boolean spaces, boolean boards, boolean dialog, boolean metricsCenter, boolean dataCenter, boolean manageData, boolean manageAccess, Snapshot snapshot) {
+		boolean reports, boolean spaces, boolean boards, boolean dialog, boolean metricsCenter, boolean dataCenter, boolean manageData, boolean manageAccess, Snapshot snapshot) {
 	}
 
 	record Query(SalesPlan plan, Snapshot snapshot) {
@@ -69,7 +69,7 @@ class SalesController {
 		boolean dialog = explore && scope.canAsk() && actor.has("chat:history") && actor.has("chat:plan");
 		return new Catalog("sales@3", config.demo() ? "demo" : "postgresql", config.endpoint() == null ? "rules" : "llm",
 			scope.metrics().stream().map(m -> m.definition).toList(), scope.dimensions(), scope.visibleRegions(), scope.visibleChannels(), scope.canQuery(),
-			scope.canAsk(), boards && actor.has("space:read"), boards, dialog, actor.has("metric:read"), actor.has("data:read"),
+			scope.canAsk(), explore && actor.has("report:read") && actor.has("report:run"), boards && actor.has("space:read"), boards, dialog, actor.has("metric:read"), actor.has("data:read"),
 			actor.steward() && actor.has("data:manage"), actor.steward() && actor.has("access:manage"), batch);
 	}
 

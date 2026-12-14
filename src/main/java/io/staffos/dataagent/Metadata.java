@@ -72,6 +72,25 @@ class Metadata {
 			actor.tenant(), kind, id, actor.uid());
 	}
 
+	List<Reports.Notice> notices(StaffAccess.Actor actor) {
+		return jdbc.query("SELECT * FROM bi_delivery WHERE tenant_id=? AND owner_id=? ORDER BY due DESC LIMIT 50",
+			(rs, i) -> new Reports.Notice(rs.getString("subscription"), rs.getInt("revision"), rs.getDate("due").toLocalDate()),
+			actor.tenant(), actor.uid());
+	}
+
+	void deliver(java.time.LocalDate today, int hour) {
+		record Due(long tenant, long owner, String id, int revision, Reports.Subscription subscription) {}
+		var items = jdbc.query("SELECT * FROM bi_asset WHERE kind='subscription'", (rs, i) -> new Due(rs.getLong("tenant_id"), rs.getLong("owner_id"),
+			rs.getString("asset_id"), rs.getInt("revision"), mapper.readValue(rs.getString("body"), Reports.Subscription.class)));
+		for (var item : items) {
+			var s = item.subscription();
+			if (!s.enabled() || hour < s.hour()) continue;
+			var due = Reports.boundary(s.template().cycle(), today);
+			jdbc.update("INSERT INTO bi_delivery(tenant_id,owner_id,subscription,revision,due) VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING",
+				item.tenant(), item.owner(), item.id(), item.revision(), due);
+		}
+	}
+
 	<T> List<Asset<T>> personal(StaffAccess.Actor actor, String kind, Class<T> type) {
 		return jdbc.query("SELECT * FROM bi_asset WHERE tenant_id=? AND kind=? AND owner_id=? ORDER BY changed_at DESC LIMIT 100",
 			(rs, i) -> new Asset<>(rs.getString("asset_id"), rs.getInt("revision"), rs.getLong("owner_id"), mapper.readValue(rs.getString("body"), type)),

@@ -1,0 +1,146 @@
+package io.staffos.dataagent;
+
+import java.math.BigDecimal;
+import java.time.Clock;
+import java.time.LocalDate;
+import java.time.LocalTime;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.scheduling.annotation.EnableScheduling;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+import io.staffos.dataagent.Explorer.Item;
+import io.staffos.dataagent.Metadata.Asset;
+import io.staffos.dataagent.StaffAccess.Actor;
+
+@Configuration(proxyBeanMethods = false)
+@EnableScheduling
+class Scheduling {
+}
+
+@Service
+class Reports {
+	enum Cycle { DAY, WEEK, MONTH }
+	record Template(String title, String metric, String group, String time, Cycle cycle, int threshold) {
+	}
+	record Subscription(Template template, boolean enabled, int hour) {
+	}
+	record Update(String id, int revision, Subscription subscription) {
+	}
+	record Input(Template template, String subscription, LocalDate due) {
+	}
+	record Notice(String id, int revision, LocalDate due) {
+	}
+	record Directory(List<Asset<Subscription>> subscriptions, List<Notice> notices, boolean export, boolean subscribe) {
+	}
+	record Report(String title, String summary, List<String> evidence, boolean anomaly, Explorer.Result result) {
+	}
+
+	private final Metadata meta;
+	private final Explorer explorer;
+	private final Semantics semantics;
+	private final Datasets datasets;
+	private final Clock clock;
+
+	Reports(Metadata meta, Explorer explorer, Semantics semantics, Datasets datasets, Clock clock) {
+		this.meta = meta;
+		this.explorer = explorer;
+		this.semantics = semantics;
+		this.datasets = datasets;
+		this.clock = clock;
+	}
+
+	private Set<String> allowed(Actor a) {
+		a.require("report:read");
+		a.require("report:run");
+		var lib = semantics.library(a);
+		if (!lib.explore()) throw SalesScope.denied();
+		return lib.current().stream().map(Semantics.Release::key).collect(Collectors.toSet());
+	}
+
+	Directory directory(Actor a) {
+		var keys = allowed(a);
+		var items = meta.personal(a, "subscription", Subscription.class).stream().filter(s -> keys.contains(s.body().template().metric())).toList();
+		var notices = meta.notices(a).stream().filter(n -> items.stream()
+			.anyMatch(s -> s.id().equals(n.id()) && s.revision() == n.revision() && s.body().enabled())).toList();
+		return new Directory(items, notices, a.has("report:export"), a.has("report:subscribe"));
+	}
+
+	Asset<Subscription> subscribe(Actor a, Update update) {
+		a.require("report:subscribe");
+		var s = update.subscription();
+		if (s == null || s.hour() < 0 || s.hour() > 23) throw SalesPlan.invalid();
+		if (update.id() != null && meta.require(a.tenant(), "subscription", update.id(), Subscription.class).owner() != a.uid()) throw SalesScope.denied();
+		if (s.enabled()) run(a, new Input(s.template(), null, null));
+		else {
+			if (update.id() == null) throw SalesPlan.invalid();
+			s = new Subscription(meta.require(a.tenant(), "subscription", update.id(), Subscription.class).body().template(), false, s.hour());
+		}
+		return meta.save(a, "subscription", update.id(), update.revision(), s);
+	}
+
+	// 定时器只写入待查阅通知，不保存登录凭据，不以后台账号查询业务数据。
+	@Scheduled(fixedDelay = 60000, initialDelay = 5000)
+	void deliver() {
+		meta.deliver(LocalDate.now(clock), LocalTime.now(clock).getHour());
+	}
+
+	static LocalDate boundary(Cycle cycle, LocalDate date) {
+		return switch (cycle) {
+			case DAY -> date;
+			case WEEK -> date.minusDays(date.getDayOfWeek().getValue() - 1L);
+			case MONTH -> date.withDayOfMonth(1);
+		};
+	}
+
+	private static String amount(BigDecimal value) {
+		return value == null ? "无数据" : value.stripTrailingZeros().toPlainString();
+	}
+
+	Report run(Actor a, Input input) {
+		var t = input.template();
+		LocalDate asOf = datasets.today();
+		if (input.subscription() != null) {
+			var dir = directory(a);
+			var sub = dir.subscriptions().stream().filter(s -> s.id().equals(input.subscription()) && s.body().enabled()).findFirst().orElseThrow(SalesScope::denied);
+			if (!dir.notices().contains(new Notice(sub.id(), sub.revision(), input.due()))) throw SalesScope.denied();
+			t = sub.body().template();
+			asOf = input.due();
+		}
+		if (t == null || !Datasets.label(t.title()) || t.time() == null || t.group() == null || t.cycle() == null
+			|| t.threshold() < 1 || t.threshold() > 1000) throw SalesPlan.invalid();
+		if (!allowed(a).contains(t.metric())) throw SalesScope.denied();
+		var end = boundary(t.cycle(), asOf);
+		var start = switch (t.cycle()) {
+			case DAY -> end.minusDays(1);
+			case WEEK -> end.minusWeeks(1);
+			case MONTH -> end.minusMonths(1);
+		};
+		var q = new Explorer.Query(t.metric(), List.of(t.group()), Map.of(), t.time(), start, end, Explorer.Compare.PREVIOUS);
+		var result = explorer.run(a, q);
+		var total = result.total();
+		var unit = result.metric().spec().unit();
+		boolean anomaly = total.growth() != null && total.growth().abs().compareTo(BigDecimal.valueOf(t.threshold())) >= 0;
+		String summary = result.metric().spec().name() + "本期" + amount(total.value()) + "，对比期" + amount(total.prior())
+			+ "，单位为" + unit + "。" + (total.growth() == null ? "无可比增长率。" : "较对比期变化 " + amount(total.growth()) + "%。");
+		var evidence = new ArrayList<String>();
+		evidence.add(anomaly ? "变动幅度达到预设阈值 " + t.threshold() + "%，建议核对流水。" : total.growth() == null ? "缺少可比基数，未判断异常。" : "变动幅度低于 " + t.threshold() + "%。");
+		boolean additive = "NET".equals(result.metric().code()) || List.of(Semantics.Op.SUM, Semantics.Op.COUNT).contains(result.metric().spec().op());
+		var ordered = result.rows().stream().filter(row -> row.change() != null)
+			.sorted(Comparator.comparing((Item row) -> row.change().abs()).reversed()).toList();
+		String prefix = additive ? "分组差额" : "分组变化（不可加总）";
+		ordered.stream().limit(3).forEach(row -> evidence.add(prefix + " · " + String.join(" / ", row.labels()) + " " + amount(row.change()) + " " + unit));
+		if (additive && total.change() != null && ordered.size() == result.rows().size() && ordered.size() > 3) {
+			var rest = ordered.subList(3, ordered.size()).stream().map(Item::change).reduce(BigDecimal.ZERO, BigDecimal::add);
+			evidence.add("其他分组差额 " + amount(rest) + " " + unit);
+		}
+		if (ordered.size() < result.rows().size()) evidence.add("部分分组缺少可比期，未对缺失值补零。");
+		evidence.add("差额反映分组变化，业务原因需进一步核实。");
+		return new Report(t.title(), summary, evidence, anomaly, result);
+	}
+}

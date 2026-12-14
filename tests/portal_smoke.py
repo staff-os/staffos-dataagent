@@ -83,6 +83,11 @@ def verify(page, origin):
     expect(frame.get_by_label("项目名称")).to_be_visible()
     click("关闭")
     click("销售周报")
+    click("智能报告")
+    click("生成报告")
+    expect(frame.locator(".paper h3").first).to_contain_text("96000000", timeout=15000)
+    expect(frame.locator(".paper .table").first).to_be_visible()
+    click("销售周报")
     other = page.locator('a[href="/workspace/dataclassify"]')
     if other.count():
         other.first.click()
