@@ -1,6 +1,9 @@
 # 与 compose.yaml 合并使用。只在隔离网络内由 StaffOS 网关转发。
 services:
   analytics-api:
+    depends_on:
+      analytics-meta:
+        condition: service_healthy
     env_file:
       - ${DATAAGENT_CONFIG:-.env.staffos}
     environment:
@@ -15,3 +18,23 @@ services:
           create_host_path: false
   analytics-web:
     ports: !reset []
+
+  analytics-meta:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    networks: [analysis]
+    env_file:
+      - ${METADATA_CONFIG:-.env.metadata}
+    environment:
+      POSTGRES_DB: dataagent
+    volumes:
+      - metadata:/var/lib/postgresql/data
+      - ./deploy/metadata.sql:/docker-entrypoint-initdb.d/10-metadata.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d dataagent"]
+      interval: 3s
+      timeout: 4s
+      retries: 20
+
+volumes:
+  metadata:

@@ -1,4 +1,3 @@
-
 package io.staffos.dataagent;
 
 import java.util.List;
@@ -41,7 +40,7 @@ class SalesController {
 	}
 
 	record Catalog(String topic, String source, String planner, List<Definition> metrics, List<Dimension> dimensions, List<String> regions,
-		List<String> channels, boolean canQuery, boolean canAsk, Snapshot snapshot) {
+		List<String> channels, boolean canQuery, boolean canAsk, boolean dataCenter, boolean manageData, boolean manageAccess, Snapshot snapshot) {
 	}
 
 	record Query(SalesPlan plan, Snapshot snapshot) {
@@ -60,12 +59,13 @@ class SalesController {
 
 	@GetMapping("/catalog")
 	Catalog catalog(HttpServletRequest request) {
-		var scope = access.current(request);
+		var actor = access.actor(request);
+		var scope = actor.scope();
 		var batch = sales.snapshot(scope);
 		access.confirm(request, scope);
 		return new Catalog("sales@3", config.demo() ? "demo" : "postgresql", config.endpoint() == null ? "rules" : "llm",
 			scope.metrics().stream().map(m -> m.definition).toList(), scope.dimensions(), scope.visibleRegions(), scope.visibleChannels(), scope.canQuery(),
-			scope.canAsk(), batch);
+			scope.canAsk(), actor.has("data:read"), actor.steward() && actor.has("data:manage"), actor.steward() && actor.has("access:manage"), batch);
 	}
 
 	@PostMapping("/queries")

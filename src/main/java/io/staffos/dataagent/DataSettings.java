@@ -1,3 +1,4 @@
+
 package io.staffos.dataagent;
 
 import java.net.URI;
@@ -75,7 +76,7 @@ class DataSettings {
 		return new WebMvcConfigurer() {
 			@Override
 			public void configurePathMatch(PathMatchConfigurer routes) {
-				if (settings.demo()) routes.addPathPrefix("/api/analytics", SalesController.class::equals);
+				if (settings.demo()) routes.addPathPrefix("/api/analytics", type -> type == SalesController.class || type == DataController.class);
 			}
 		};
 	}

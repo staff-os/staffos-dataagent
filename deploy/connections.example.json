@@ -1,0 +1,12 @@
+[
+  {
+    "tenant": 1,
+    "key": "orders",
+    "engine": "MYSQL",
+    "schema": "reporting",
+    "views": ["order_summary_v"],
+    "url": "jdbc:mysql://mysql.example.invalid:3306/reporting?sslMode=VERIFY_IDENTITY",
+    "username": "",
+    "password": ""
+  }
+]

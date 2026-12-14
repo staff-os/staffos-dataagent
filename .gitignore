@@ -12,6 +12,7 @@ __pycache__/
 *.pyc
 .DS_Store
 .policy.json
+.connections.json
 # 本机运维记录和离线附件
 connect-server.cmd
 docs/analytics/portal-14-60.md

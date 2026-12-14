@@ -33,7 +33,7 @@ record SalesScope(long tenantId, long userId, List<String> regions, List<String>
 	}
 
 	private static boolean unique(List<?> values) {
-		return !values.isEmpty() && values.stream().distinct().count() == values.size();
+		return !values.isEmpty() && values.stream().noneMatch(java.util.Objects::isNull) && values.stream().distinct().count() == values.size();
 	}
 
 	private static boolean labelsValid(List<String> labels) {

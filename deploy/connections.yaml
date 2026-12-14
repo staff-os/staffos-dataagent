@@ -1,0 +1,11 @@
+services:
+  analytics-api:
+    environment:
+      DATAAGENT_CONNECTIONS: /app/connections.json
+    volumes:
+      - type: bind
+        source: ${CONNECTIONS_FILE:-./.connections.json}
+        target: /app/connections.json
+        read_only: true
+        bind:
+          create_host_path: false

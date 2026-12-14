@@ -1,6 +1,6 @@
 # StaffOS DataAgent
 
-StaffOS 商业智能子产品，产品键 `analytics`。0.2 版实现销售周报、PostgreSQL 只读接入、版本化销售指标、中文规则或大模型问数，以及 StaffOS 会话和数据权限校验。默认 Compose 只在本机提供 H2 演示。
+StaffOS 商业智能子产品，产品键 `analytics`。0.3 版新增[数据中心与独立元数据库](docs/analytics/data-center.md)，支持 MySQL 和 PostgreSQL 只读视图、数据集发布和用户或组织授权。已实现销售周报、PostgreSQL 只读接入、版本化销售指标、中文规则或大模型问数，以及 StaffOS 会话和数据权限校验。默认 Compose 只在本机提供 H2 演示。
 
 **[打开接入指南](docs/analytics/integration.md)** · [实际运行清单](src/main/resources/META-INF/platform-manifest.yaml) · [授权示例](deploy/policy.example.json) · [隔离验收](tests/integration.py)
 

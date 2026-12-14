@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, ref, onBeforeUnmount } from 'vue'
 import { ApiError, bridge, catalog, notifyPortal, type Catalog, change, money, query, rate, value, type Analysis, type Plan } from './sales'
+const DataCenter = defineAsyncComponent(() => import('./DataCenter.vue'))
 const ComparisonChart = defineAsyncComponent(() => import('./ComparisonChart.vue'))
 
 const info = ref<Catalog>()
@@ -19,6 +20,12 @@ function portal(event: MessageEvent) {
 window.addEventListener('message', portal)
 onBeforeUnmount(() => window.removeEventListener('message', portal))
 notifyPortal('ROUTE_SYNC', { path: '/', title: '销售周报' })
+const section = ref('sales')
+const sections = { sales: '销售周报', datasets: '数据集', sources: '数据源', access: '数据权限' }
+function navigate(key: keyof typeof sections) {
+  section.value = key
+  notifyPortal('ROUTE_SYNC', { path: '/' + key, title: sections[key] })
+}
 const data = ref<Analysis>()
 const plan = computed(() => data.value?.plan ?? initial.value)
 const total = computed(() => data.value?.total)
@@ -99,7 +106,23 @@ load()
     <div class="logo" aria-hidden="true"><i></i><i></i><i></i></div>
     <b>StaffOS</b><span class="product">DataAgent</span><small v-if="info">{{ info.source === 'demo' ? '本地演示 · 模拟数据' : 'StaffOS · 已认证' }}</small>
   </div></header>
-  <main class="wrap" :aria-busy="pending">
+  <div class="workspace" :class="{ framed: embedded }">
+    <nav v-if="info?.dataCenter" class="side" aria-label="分析工作台">
+      <div><b>DataAgent</b><span>分析工作台</span></div>
+      <template v-for="(name,key) in sections" :key="key">
+        <button v-if="key === 'sales' || key === 'datasets' || (key === 'sources' ? info.manageData : info.manageAccess)"
+          :aria-current="section === key ? 'page' : undefined" @click="navigate(key)">
+          <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6">
+            <path v-if="key === 'sales'" d="M4 4v16h16M8 16v-5m5 5V5m5 11V8"/>
+            <path v-if="key === 'datasets'" d="M3 4h18v16H3zM3 9h18M3 14h18M10 9v11"/>
+            <g v-if="key === 'sources'"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12a8 3 0 0 0 16 0V6M4 12a8 3 0 0 0 16 0"/></g>
+            <path v-if="key === 'access'" d="M12 2l8 3v7q0 6-8 10-8-4-8-10V5zM8 12l3 3 5-6"/>
+          </svg>{{ name }}
+        </button>
+      </template>
+    </nav>
+    <DataCenter v-if="section !== 'sales' && info?.dataCenter" :key="section" :section="section"/>
+  <main v-else class="wrap" :aria-busy="pending">
     <div class="head">
       <div>
         <h1>销售周报 <small v-if="info?.snapshot.batch.startsWith('acceptance-')" class="sample">验收样本</small></h1>
@@ -179,4 +202,5 @@ load()
     <section v-else-if="data" class="card empty">当前条件下没有流水。<button @click="load(initial, undefined, 'reset')">清空筛选</button></section>
     <p v-else-if="pending">正在加载销售数据…</p>
   </main>
+  </div>
 </template>

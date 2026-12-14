@@ -18,6 +18,9 @@ export interface Catalog {
   source: 'demo' | 'postgresql'
   planner: 'rules' | 'llm'
   canAsk: boolean
+  dataCenter: boolean
+  manageData: boolean
+  manageAccess: boolean
   canQuery: boolean
   metrics: { code: Metric; version: number; name: string; formula: string; aliases: string[] }[]
   dimensions: Dimension[]
@@ -66,7 +69,7 @@ const messages: Record<number, string> = {
 export class ApiError extends Error {
   constructor(public status: number) { super(messages[status] ?? '查询失败，请稍后重试。') }
 }
-async function api<T>(path: string, body?: object): Promise<T> {
+export async function api<T>(path: string, body?: object): Promise<T> {
   const response = await fetch('/api/analytics/' + path, {
     method: body ? 'POST' : 'GET',
     headers: { 'Content-Type': 'application/json', 'X-Analytics-Request': '1' },

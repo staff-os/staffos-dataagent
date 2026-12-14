@@ -76,6 +76,51 @@ def verify(origin):
     return call
 
 
+def verify_center(call):
+    def manage(action, expected=200, **args):
+        args.setdefault("revision", 0)
+        return call("data/manage", dict(action=action, **args), "manager", expected)
+
+    call("data", expected=403)
+    info = call("data", sid="manager")
+    assert "password" not in json.dumps(info) and "jdbc:" not in json.dumps(info)
+    assert info["canManage"] and info["canAuthorize"]
+    call("data", sid="member", expected=403)
+    manage("test", source=dict(name="测试订单", binding="orders"))
+    manage("source", 400, source=dict(name="订单", binding="orders", url="invalid"))
+    asset = manage("source", source=dict(name="订单", binding="orders"))
+    key = asset["id"]
+    manage("source", 409, id=key, revision=0, source=asset["body"])
+    manage("inspect", 403, id=key, view="sales_batch_v")
+    fields = manage("inspect", id=key, view="orders_v")
+    assert {f["key"] for f in fields} == {"posted_day", "cents", "region", "channel"}
+    definition = dict(name="订单明细", source=key, view="orders_v", fields=fields)
+    manage("save", 400, dataset=dict(definition, fields=[dict(fields[0], key="tenant_id")]))
+    item = manage("save", dataset=definition)
+    ident = item["id"]
+    manage("deleteSource", 409, id=key, revision=1)
+    manage("publish", id=ident, revision=1, dataset=definition)
+    grant = dict(subject="ORG", member=123, enabled=True, regions=["华东"], channels=["线上"],
+                 metrics=["NET", "PAID", "REFUND"], dimensions=["REGION", "CHANNEL"], datasets=[ident+"@1"])
+    call("data/access", dict(revision=0, policy=dict(grant, regions=["未知"])), "manager", 403)
+    call("data/access", dict(revision=0, policy=dict(grant, subject="USER", member=101)), "manager", 400)
+    call("data/access", dict(revision=0, policy=grant), "manager")
+    view = call("data", sid="member")
+    assert len(view["datasets"]) == 1 and not view["sources"] and not view["policies"] and not view["canManage"]
+    call("data/manage", dict(action="deleteDraft", id=ident, revision=2), "member", 403)
+    call("data/access", dict(revision=0, policy=grant), "member", 403)
+    selection = dict(id=ident, version=1)
+    call("data/preview", dict(selection, sql="invalid"), "member", 400)
+    rows = call("data/preview", selection, "member")["rows"]
+    assert 0 < len(rows) <= 20 and all(r["region"] == "华东" and r["channel"] == "线上" for r in rows)
+    manage("publish", id=ident, revision=2, dataset=definition)
+    call("data/preview", selection, "member", 403)
+    call("data/preview", selection, "manager", 409)
+    call("data/access", dict(revision=0, policy=dict(grant, subject="USER", member=104, enabled=False)), "manager")
+    call("data", sid="member", expected=403)
+    print("连接引用、版本并发、发布、权限继承与个人停用验证通过")
+
+
 def integration(directory):
     root = Path(directory).relative_to(Path.cwd()).as_posix()
     docker = ["docker"] if shutil.which("docker") else ["wsl", "-d", "Ubuntu-24.04", "--", "docker"]
@@ -84,13 +129,23 @@ def integration(directory):
         port = sock.getsockname()[1]
     origin = f"http://127.0.0.1:{port}"
     password = secrets.token_hex(16)
+    metadata_password = secrets.token_hex(16)
+    Path(directory, "meta.env").write_text(
+        f"POSTGRES_PASSWORD={secrets.token_hex(20)}\nMETADATA_PASSWORD={metadata_password}\n", encoding="utf8")
     policy = json.loads(Path("deploy/policy.example.json").read_text(encoding="utf8"))
+    policy.append(dict(policy[0], userId=103, deniedRegions=[]))
+    Path(directory, "connections.json").write_text(json.dumps([dict(
+        tenant=1, key="orders", engine="POSTGRESQL", schema="public", views=["orders_v"],
+        url="jdbc:postgresql://warehouse:5432/postgres", username="reader", password=password)]), encoding="utf8")
     policy[0]["metrics"] = ["NET"]
     Path(directory, "policy.json").write_text(json.dumps(policy), encoding="utf8")
     Path(directory, "api.env").write_text(f"""DATAAGENT_GATEWAY=http://fixture:8080
 DATAAGENT_ORIGIN={origin}
 DATAAGENT_URL=jdbc:postgresql://warehouse:5432/postgres
 DATAAGENT_USERNAME=reader
+DATAAGENT_META_URL=jdbc:postgresql://analytics-meta:5432/dataagent?currentSchema=bi
+DATAAGENT_META_USERNAME=bi_metadata
+DATAAGENT_META_PASSWORD={metadata_password}
 DATAAGENT_PASSWORD={password}
 DATAAGENT_ENDPOINT=http://fixture:8080/v1/chat/completions
 DATAAGENT_MODEL=fixture-model
@@ -99,12 +154,14 @@ DATAAGENT_THINKING_DISABLED=true
     Path(directory, "test.env").write_text(f"""FIXTURE_PORT={port}
 FIXTURE_PASSWORD={secrets.token_hex(16)}
 DATAAGENT_CONFIG=./{root}/api.env
+CONNECTIONS_FILE=./{root}/connections.json
+METADATA_CONFIG=./{root}/meta.env
 DATAAGENT_POLICY_FILE=./{root}/policy.json
 """, encoding="utf8")
     args = docker + ["compose", "-p", "da-test-" + secrets.token_hex(5)]
     if Path(".env").exists():
         args.extend(["--env-file", ".env"])
-    args.extend(["--env-file", root + "/test.env", "-f", "compose.yaml", "-f", "deploy/staffos.yaml", "-f", "tests/isolated.yaml"])
+    args.extend(["--env-file", root + "/test.env", "-f", "compose.yaml", "-f", "deploy/staffos.yaml", "-f", "deploy/connections.yaml", "-f", "tests/isolated.yaml"])
 
     def compose(*command, **opts):
         return subprocess.run(args + list(command), check=True, **opts)
@@ -124,12 +181,14 @@ DATAAGENT_POLICY_FILE=./{root}/policy.json
         CREATE VIEW sales_event_v AS SELECT e.tenant_id, s.batch_id,
             b.monday + (e.posted_day - DATE '2026-12-14') AS posted_day, region, channel, kind, cents AS amount_cents, state
             FROM sales_event e CROSS JOIN batches b CROSS JOIN (VALUES ('pg-test'),('other')) AS s(batch_id);
-        GRANT SELECT ON sales_batch_v,sales_event_v TO reader;
+        CREATE VIEW orders_v AS SELECT tenant_id,region,channel,cents,posted_day FROM sales_event;
+        GRANT SELECT ON sales_batch_v,sales_event_v,orders_v TO reader;
         """)
         compose("up", "-d", "--build", "--wait")
         compose("exec", "-T", "analytics-api", "curl", "-fsS", "http://127.0.0.1:21120/.well-known/staffos-manifest.yaml",
                 stdout=subprocess.PIPE).stdout.decode().index("key: analytics")
         call = verify(origin)
+        verify_center(call)
         sql("INSERT INTO batches SELECT * FROM batches;")
         call("catalog", expected=409)
         sql("UPDATE batches SET complete=FALSE;")

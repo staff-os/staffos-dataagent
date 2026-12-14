@@ -4,6 +4,9 @@ import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
+USERS = {"unassigned": 102, "manager": 103, "member": 104}
+
+
 class Fixture(BaseHTTPRequestHandler):
     revoked = False
 
@@ -24,10 +27,12 @@ class Fixture(BaseHTTPRequestHandler):
         perms = ["entry", "catalog:read", "dashboard:render"]
         if sid != "viewer":
             perms += ["query:run", "chat:ask"]
+        if sid in ("manager", "member"):
+            perms += ["data:read", "data:preview", "access:manage", "data:manage"]
         if sid == "missing":
             perms.remove("entry")
         data = {
-            "user": {"userId": 102 if sid == "unassigned" else 101,
+            "user": {"userId": USERS.get(sid, 101), "primaryOrgId": 123,
                      "tenantId": 1, "pwdMustChange": sid == "change", "accountExpireAt": None},
             "permissions": ["analytics:" + p for p in perms],
             "products": [] if sid == "hidden" else [{"productKey": "analytics"}],
@@ -72,7 +77,7 @@ class Fixture(BaseHTTPRequestHandler):
             return self.send_error(404)
         upstream = http.client.HTTPConnection("analytics-web" if web else "analytics-api:21120", timeout=25)
         headers = {k: v for k, v in self.headers.items() if k.lower() in ("content-type", "cookie", "origin", "x-analytics-request")}
-        headers.update({"X-Platform-User-Id": "102" if sid == "unassigned" else "101",
+        headers.update({"X-Platform-User-Id": str(USERS.get(sid, 101)),
                         "X-Platform-Tenant-Id": "2" if sid == "mismatch" else "1",
                         "X-Platform-Session-Id": sid})
         upstream.request(self.command, "/" + self.path.split("/", 3)[3], body, headers)

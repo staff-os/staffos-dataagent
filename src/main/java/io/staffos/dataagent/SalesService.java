@@ -1,12 +1,10 @@
+
 package io.staffos.dataagent;
 
 import java.security.SecureRandom;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.time.Clock;
-import java.time.DayOfWeek;
 import java.time.LocalDate;
-import java.time.temporal.TemporalAdjusters;
 import java.util.Base64;
 import java.util.EnumMap;
 import java.util.List;
@@ -20,7 +18,6 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
-import io.staffos.dataagent.DataSettings.Settings;
 import io.staffos.dataagent.SalesPlan.Dimension;
 import io.staffos.dataagent.SalesPlan.Metric;
 import tools.jackson.databind.ObjectMapper;
@@ -38,7 +35,7 @@ class SalesService {
 		    SUM(CASE WHEN posted_day < :split AND kind='REFUND' THEN amount_cents ELSE 0 END) AS prev_refund,
 		    SUM(CASE WHEN posted_day >= :split AND kind='PAY' THEN amount_cents ELSE 0 END) AS paid,
 		    SUM(CASE WHEN posted_day >= :split AND kind='REFUND' THEN amount_cents ELSE 0 END) AS refund
-		FROM sales_event_v
+		FROM %s
 		WHERE tenant_id=:tenant AND batch_id=:batch AND state='SUCCESS' AND kind IN ('PAY','REFUND')
 		    AND region IN (:regions) AND channel IN (:channels)
 		    AND posted_day >= :start AND posted_day < :end
@@ -46,15 +43,13 @@ class SalesService {
 		""";
 
 	private final NamedParameterJdbcTemplate jdbc;
-	private final Clock clock;
-	private final Settings config;
+	private final Datasets datasets;
 	private final ObjectMapper mapper;
 	private final byte[] secret = new byte[32];
 
-	SalesService(NamedParameterJdbcTemplate jdbc, Clock clock, Settings config, ObjectMapper mapper) {
+	SalesService(NamedParameterJdbcTemplate jdbc, Datasets datasets, ObjectMapper mapper) {
 		this.jdbc = jdbc;
-		this.clock = clock;
-		this.config = config;
+		this.datasets = datasets;
 		this.mapper = mapper;
 		new SecureRandom().nextBytes(secret);
 	}
@@ -80,7 +75,7 @@ class SalesService {
 	}
 
 	Snapshot snapshot(SalesScope scope) {
-		LocalDate end = config.demo() ? LocalDate.of(2026, 12, 14) : LocalDate.now(clock).with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
+		LocalDate end = datasets.weekEnd();
 		var ids = jdbc.queryForList(BATCH, Map.of("tenant", scope.tenantId(), "start", end.minusWeeks(2), "end", end), String.class);
 		if (ids.size() != 1 || ids.get(0) == null || ids.get(0).isBlank()) throw new ResponseStatusException(HttpStatus.CONFLICT, "DATA_NOT_READY");
 		return new Snapshot(ids.get(0), context(scope), end.minusWeeks(2), end.minusWeeks(1), end);
@@ -92,10 +87,10 @@ class SalesService {
 		var params = Map.of("tenant", scope.tenantId(), "batch", batch.batch(), "regions", plan.region() == null ? scope.regions() : List.of(plan.region()),
 			"channels", plan.channel() == null ? scope.channels() : List.of(plan.channel()), "start", batch.previousStart(), "split", batch.currentStart(),
 			"end", batch.endExclusive());
-		var rows = jdbc.query(SQL.formatted(column, column), params, (rs, i) -> {
+		List<Row> rows = datasets.weekly(scope.tenantId(), table -> table.jdbc().query(SQL.formatted(column, table.name(), column), params, (rs, i) -> {
 			if (rs.getLong("invalid_count") != 0) throw new ResponseStatusException(HttpStatus.CONFLICT, "DATA_NOT_READY");
 			return row(rs.getString("bucket"), plan.metric(), amounts(rs, "prev_", scope), amounts(rs, "", scope));
-		});
+		}));
 		if (!batch.equals(snapshot(scope))) throw new ResponseStatusException(HttpStatus.CONFLICT, "DATA_NOT_READY");
 		if (rows.isEmpty()) return new Analysis(plan, batch, plan.metric().definition, rows, null);
 		var previous = new EnumMap<Metric, Long>(Metric.class);

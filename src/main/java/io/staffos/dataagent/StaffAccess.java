@@ -6,6 +6,9 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.List;
+import io.staffos.dataagent.SalesPlan.Metric;
+import io.staffos.dataagent.SalesPlan.Dimension;
 
 import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
@@ -23,19 +26,48 @@ import tools.jackson.databind.ObjectMapper;
 @Component
 class StaffAccess {
 	private final Settings config;
+	private final Metadata meta;
 	private final String demoRegions;
 	private final RemoteJson remote;
 	private final ObjectMapper mapper;
 
-	StaffAccess(Settings config, @Value("${dataagent.demo.regions}") String demoRegions, RemoteJson remote, ObjectMapper mapper) {
+	StaffAccess(Settings config, @Value("${dataagent.demo.regions}") String demoRegions, RemoteJson remote, ObjectMapper mapper, Metadata meta) {
+		this.meta = meta;
 		this.config = config;
 		this.demoRegions = demoRegions;
 		this.remote = remote;
 		this.mapper = mapper;
 	}
 
+	record Actor(SalesScope scope,Long org, Set<String> codes,List<String> datasets,boolean steward) {
+        boolean has(String code) { return codes.contains("analytics:"+code); }
+        void require(String code) { if (!has(code)) throw SalesScope.denied(); }
+        void manage(String code) {
+            if (!steward) throw SalesScope.denied();
+            require(code);
+        }
+        long tenant(){return scope.tenantId();}
+        long uid(){return scope.userId();}
+    }
+
+	enum Subject {
+		USER, ORG
+	}
+
+	record Policy(Subject subject,long member,boolean enabled,List<String> regions,List<String> channels,List<Metric> metrics,List<Dimension> dimensions,List<String> datasets) {
+        String id(){return subject+"-"+member;}
+        SalesScope resolve(long tenant,long user,boolean query,boolean render,boolean ask) {
+            if(!enabled) throw SalesScope.denied();
+            return new SalesScope(tenant,user,regions,channels,metrics,dimensions,query,render,ask);
+        }
+    }
+
 	SalesScope current(HttpServletRequest request) {
-		if (config.demo()) return SalesScope.demo(demoRegions);
+		return actor(request).scope();
+	}
+
+	Actor actor(HttpServletRequest request) {
+		if (config.demo()) return new Actor(SalesScope.demo(demoRegions), null, Set.of("analytics:data:read", "analytics:data:manage", "analytics:data:preview", "analytics:access:manage"), List.of(), true);
 		if ("POST".equals(request.getMethod())
 			&& (!config.origin().toString().equals(request.getHeader("Origin")) || !"1".equals(request.getHeader("X-Analytics-Request"))))
 			throw SalesScope.denied();
@@ -52,8 +84,7 @@ class StaffAccess {
 		JsonNode context = result.path("data");
 		JsonNode user = context.path("user");
 		if (result.path("code").asInt(-1) != 200 || user.path("pwdMustChange").asBoolean(true) || !user.path("pwdMustChange").isBoolean()
-			|| user.path("locked").asBoolean(false) || !user.path("enabled").asBoolean(true)
-			|| expired(user.path("accountExpireAt"))) throw unauthorized();
+			|| user.path("locked").asBoolean(false) || !user.path("enabled").asBoolean(true) || expired(user.path("accountExpireAt"))) throw unauthorized();
 		long tenant = identity(user.path("tenantId"), request.getHeader("X-Platform-Tenant-Id"));
 		long uid = identity(user.path("userId"), request.getHeader("X-Platform-User-Id"));
 		boolean product = false;
@@ -71,13 +102,28 @@ class StaffAccess {
 		try {
 			var matches = Arrays.stream(mapper.readValue(config.policy().toFile(), Grant[].class)).filter(g -> g.tenantId() == tenant && g.userId() == uid)
 				.toList();
-			if (matches.size() != 1) throw SalesScope.denied();
-			return matches.get(0).resolve(query, codes.contains("analytics:dashboard:render"), query && codes.contains("analytics:chat:ask"));
+			if (matches.size() > 1) throw SalesScope.denied();
+			Long org = user.path("primaryOrgId").isIntegralNumber() ? user.path("primaryOrgId").asLong() : null;
+			boolean render = codes.contains("analytics:dashboard:render");
+			boolean ask = query && codes.contains("analytics:chat:ask");
+			if (!matches.isEmpty()) {
+				return new Actor(matches.get(0).resolve(query, render, ask), org, Set.copyOf(codes), List.of(), true);
+			}
+			// 用户策略优先于主组织策略，显式停用不回退到组织授权。
+			var policy = meta.find(tenant, "policy", "USER-" + uid, Policy.class);
+			if (policy.isEmpty() && org != null) policy = meta.find(tenant, "policy", "ORG-" + org, Policy.class);
+			var scope = policy.orElseThrow(SalesScope::denied).body().resolve(tenant, uid, query, render, ask);
+			return new Actor(scope, org, Set.copyOf(codes), List.copyOf(policy.get().body().datasets()), false);
 		} catch (ResponseStatusException e) {
 			throw e;
 		} catch (RuntimeException e) {
 			throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
 		}
+	}
+
+	boolean bootstrap(long tenant, long user) {
+		return !config.demo() && Arrays.stream(mapper.readValue(config.policy().toFile(), Grant[].class))
+			.anyMatch(g -> g.tenantId() == tenant && g.userId() == user);
 	}
 
 	void confirm(HttpServletRequest request, SalesScope previous) {
