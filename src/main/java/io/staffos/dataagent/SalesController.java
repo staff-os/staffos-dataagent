@@ -40,7 +40,8 @@ class SalesController {
 	}
 
 	record Catalog(String topic, String source, String planner, List<Definition> metrics, List<Dimension> dimensions, List<String> regions,
-		List<String> channels, boolean canQuery, boolean canAsk, boolean dialog, boolean metricsCenter, boolean dataCenter, boolean manageData, boolean manageAccess, Snapshot snapshot) {
+		List<String> channels, boolean canQuery, boolean canAsk,
+		boolean boards, boolean dialog, boolean metricsCenter, boolean dataCenter, boolean manageData, boolean manageAccess, Snapshot snapshot) {
 	}
 
 	record Query(SalesPlan plan, Snapshot snapshot) {
@@ -63,9 +64,13 @@ class SalesController {
 		var scope = actor.scope();
 		var batch = sales.snapshot(scope);
 		access.confirm(request, scope);
+		boolean explore = scope.canQuery() && actor.has("metric:read") && actor.has("explore:run");
+		boolean boards = explore && actor.has("board:read") && actor.has("board:render");
+		boolean dialog = explore && scope.canAsk() && actor.has("chat:history") && actor.has("chat:plan");
 		return new Catalog("sales@3", config.demo() ? "demo" : "postgresql", config.endpoint() == null ? "rules" : "llm",
 			scope.metrics().stream().map(m -> m.definition).toList(), scope.dimensions(), scope.visibleRegions(), scope.visibleChannels(), scope.canQuery(),
-			scope.canAsk(), scope.canAsk() && actor.has("metric:read") && actor.has("chat:history") && actor.has("chat:plan") && actor.has("explore:run"), actor.has("metric:read"), actor.has("data:read"), actor.steward() && actor.has("data:manage"), actor.steward() && actor.has("access:manage"), batch);
+			scope.canAsk(), boards, dialog, actor.has("metric:read"), actor.has("data:read"),
+			actor.steward() && actor.has("data:manage"), actor.steward() && actor.has("access:manage"), batch);
 	}
 
 	@PostMapping("/queries")

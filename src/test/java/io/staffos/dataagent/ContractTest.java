@@ -29,7 +29,7 @@ class ContractTest {
 			manifest = new Yaml().load(input);
 		}
 		var endpoints = new HashSet<String>();
-		for (var type : List.of(SalesController.class, DataController.class, MetricController.class, DialogController.class))
+		for (var type : List.of(SalesController.class, DataController.class, MetricController.class, DialogController.class, BoardController.class))
 			for (var method : type.getDeclaredMethods()) {
 				var get = method.getAnnotation(GetMapping.class);
 				var post = method.getAnnotation(PostMapping.class);
@@ -50,6 +50,9 @@ class ContractTest {
 		assertThat(entries.entrySet()).contains(Map.entry("GET /dialog", "analytics:chat:history"),
 			Map.entry("POST /dialog/ask", "analytics:chat:plan"),
 			Map.entry("POST /dialog/rate", "analytics:run:rate"));
+		assertThat(entries.entrySet()).contains(Map.entry("GET /boards", "analytics:board:read"),
+			Map.entry("POST /boards/save", "analytics:board:edit"),
+			Map.entry("POST /boards/render", "analytics:board:render"));
 		assertThat(entries.keySet()).isEqualTo(endpoints);
 		assertThat(entries).containsAllEntriesOf(Map.of("GET /catalog", "analytics:catalog:read", "POST /queries", "analytics:query:run", "POST /questions",
 			"analytics:chat:ask", "POST /dashboards/sales/render", "analytics:dashboard:render", "GET /data", "analytics:data:read", "POST /data/manage",

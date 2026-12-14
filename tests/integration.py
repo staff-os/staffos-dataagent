@@ -31,6 +31,7 @@ def verify(origin):
     for sid in ("hidden", "missing", "unassigned"):
         call("catalog", sid=sid, expected=403)
     info = call("catalog")
+    assert info["canAsk"] and not info["boards"] and not info["dialog"]
     assert info["regions"] == ["华东"] and info["planner"] == "llm"
     assert [m["code"] for m in info["metrics"]] == ["NET"]
     plan = dict(metric="NET", groupBy="REGION", region=None, channel=None)
@@ -165,6 +166,26 @@ def verify_dialog(call):
     print("问数澄清、上下文继承、个人历史隔离和反馈通过")
 
 
+def verify_boards(call):
+    directory = call("boards", sid="manager")
+    assert len(directory["boards"]) == 2
+    plan = dict(id="overview", revision=1, filters={})
+    results = call("boards/render", plan, "manager")
+    assert len(results) == 3 and results[0]["total"]["value"] == 80000000
+    assert results[2]["query"]["groups"] == ["region", "channel"]
+    drill = dict(plan, filters={"region":"华东"}, drill=0, dimension="channel")
+    linked = call("boards/render", drill, "manager")
+    assert linked[0]["total"]["value"] == 35000000 and linked[0]["query"]["groups"] == ["channel"]
+    assert linked[1]["total"]["value"] == 45000000
+    call("boards/render", dict(plan, filters={"region":"华南"}), "manager", 403)
+    call("boards/render", dict(drill, dimension="tenant_id"), "manager", 400)
+    board = directory["boards"][1]["body"]
+    saved = call("boards/save", dict(revision=0, board=board), "manager")
+    call("boards/render", dict(plan, id=saved["id"]), "reviewer", 403)
+    call("boards/save", dict(id=saved["id"], revision=0, board=board), "manager", 409)
+    print("内置仪表板、联动、下钻与个人作品隔离验证通过")
+
+
 def integration(directory):
     root = Path(directory).relative_to(Path.cwd()).as_posix()
     docker = ["docker"] if shutil.which("docker") else ["wsl", "-d", "Ubuntu-24.04", "--", "docker"]
@@ -235,6 +256,7 @@ DATAAGENT_POLICY_FILE=./{root}/policy.json
         call = verify(origin)
         verify_center(call)
         verify_dialog(call)
+        verify_boards(call)
         sql("INSERT INTO batches SELECT * FROM batches;")
         call("catalog", expected=409)
         sql("UPDATE batches SET complete=FALSE;")
