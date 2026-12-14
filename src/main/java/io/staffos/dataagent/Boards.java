@@ -24,7 +24,7 @@ class Boards {
 	}
 	record Render(String id, int revision, Map<String, String> filters, Integer drill, String dimension) {
 	}
-	record Directory(List<Asset<Board>> boards, boolean edit) {
+	record Directory(List<Asset<Board>> boards, boolean edit, List<String> editable) {
 	}
 
 	private final Metadata meta;
@@ -32,7 +32,10 @@ class Boards {
 	private final Datasets datasets;
 	private final Explorer explorer;
 
-	Boards(Metadata meta, Semantics semantics, Datasets datasets, Explorer explorer) {
+	private final Spaces spaces;
+
+	Boards(Spaces spaces, Metadata meta, Semantics semantics, Datasets datasets, Explorer explorer) {
+		this.spaces = spaces;
 		this.meta = meta;
 		this.semantics = semantics;
 		this.datasets = datasets;
@@ -58,9 +61,9 @@ class Boards {
 		if (!lib.explore()) throw SalesScope.denied();
 		var allowed = lib.current().stream().map(Semantics.Release::key).toList();
 		var list = new ArrayList<>(EXAMPLES);
-		list.addAll(meta.personal(actor, "board", Board.class));
+		list.addAll(spaces.available(actor, allowed));
 		list.removeIf(a -> a.body().tiles().stream().anyMatch(t -> !allowed.contains(t.metric())));
-		return new Directory(list, actor.has("board:edit"));
+		return new Directory(list, actor.has("board:edit"), list.stream().filter(b -> b.owner() == actor.uid() && !EXAMPLES.contains(b)).map(Asset::id).toList());
 	}
 
 	private static void validate(Board b) {
@@ -96,7 +99,9 @@ class Boards {
 		if (asset.revision() != request.revision()) throw Metadata.conflict();
 		var filters = request.filters();
 		if (filters == null || !List.of("region","channel").containsAll(filters.keySet())) throw SalesPlan.invalid();
-		return evaluate(actor, asset.body(), filters, request.drill(), request.dimension());
+		var results = evaluate(actor, asset.body(), filters, request.drill(), request.dimension());
+		if (directory(actor).boards().stream().noneMatch(b -> b.id().equals(asset.id()) && b.revision() == asset.revision())) throw SalesScope.denied();
+		return results;
 	}
 
 	private List<Explorer.Result> evaluate(Actor actor, Board board, Map<String, String> filters, Integer drill, String dimension) {

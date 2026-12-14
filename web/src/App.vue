@@ -1,6 +1,12 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, ref, onBeforeUnmount } from 'vue'
 import { ApiError, bridge, catalog, notifyPortal, type Catalog, change, money, query, rate, value, type Analysis, type Plan } from './sales'
+const Spaces = defineAsyncComponent(() => import('./Spaces.vue'))
+const boardId = ref('')
+function showBoard(id:string) {
+  navigate('boards')
+  boardId.value=id
+}
 const Boards = defineAsyncComponent(() => import('./Boards.vue'))
 const Dialog = defineAsyncComponent(() => import('./Dialog.vue'))
 const Metrics = defineAsyncComponent(() => import('./Metrics.vue'))
@@ -24,8 +30,9 @@ window.addEventListener('message', portal)
 onBeforeUnmount(() => window.removeEventListener('message', portal))
 notifyPortal('ROUTE_SYNC', { path: '/', title: '销售周报' })
 const section = ref('sales')
-const sections = { sales: '销售周报', boards: '仪表板', dialog: '智能问数', metrics: '指标中心', datasets: '数据集', sources: '数据源', access: '数据权限' }
+const sections = { sales: '销售周报', spaces: '项目空间', boards: '仪表板', dialog: '智能问数', metrics: '指标中心', datasets: '数据集', sources: '数据源', access: '数据权限' }
 function navigate(key: keyof typeof sections) {
+  boardId.value=''
   section.value = key
   notifyPortal('ROUTE_SYNC', { path: '/' + key, title: sections[key] })
 }
@@ -113,12 +120,13 @@ load()
     <nav v-if="info?.dataCenter" class="side" aria-label="分析工作台">
       <div><b>DataAgent</b><span>分析工作台</span></div>
       <template v-for="(name,key) in sections" :key="key">
-        <button v-if="key === 'sales' || key === 'datasets' || (key === 'boards' ? info.boards : key === 'dialog' ? info.dialog : key === 'metrics' ? info.metricsCenter : key === 'sources' ? info.manageData : info.manageAccess)"
+        <button v-if="key === 'sales' || key === 'datasets' || (key === 'spaces' ? info.spaces : key === 'boards' ? info.boards : key === 'dialog' ? info.dialog : key === 'metrics' ? info.metricsCenter : key === 'sources' ? info.manageData : info.manageAccess)"
           :aria-current="section === key ? 'page' : undefined" @click="navigate(key)">
           <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6">
             <path v-if="key === 'sales'" d="M4 4v16h16M8 16v-5m5 5V5m5 11V8"/>
             <path v-if="key === 'datasets'" d="M3 4h18v16H3zM3 9h18M3 14h18M10 9v11"/>
             <g v-if="key === 'sources'"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12a8 3 0 0 0 16 0V6M4 12a8 3 0 0 0 16 0"/></g>
+            <path v-if="key === 'spaces'" d="M3 5h7l3 3h8v12H3zM3 11h18"/>
             <path v-if="key === 'boards'" d="M3 4h8v8H3zM14 4h7v5h-7zM3 15h8v5H3zM14 12h7v8h-7z"/>
             <path v-if="key === 'dialog'" d="M3 4h18v13H10l-5 4v-4H3zM7 9h10M7 13h6"/>
             <path v-if="key === 'metrics'" d="M4 5h16M6 12h12M8 19h8M9 2v6M15 9v6M11 16v6"/>
@@ -127,7 +135,8 @@ load()
         </button>
       </template>
     </nav>
-    <Boards v-if="section==='boards' && info?.boards" :catalog="info"/>
+    <Spaces v-if="section==='spaces' && info?.spaces" @open="showBoard"/>
+    <Boards :initial="boardId" v-else-if="section==='boards' && info?.boards" :catalog="info"/>
     <Dialog v-else-if="section==='dialog' && info?.dialog"/>
     <Metrics v-else-if="section==='metrics' && info?.metricsCenter"/>
     <DataCenter v-else-if="section !== 'sales' && info?.dataCenter" :key="section" :section="section"/>

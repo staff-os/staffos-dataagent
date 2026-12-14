@@ -1,6 +1,6 @@
 # StaffOS DataAgent
 
-StaffOS 商业智能子产品，产品键 `analytics`。支持[仪表板与自助分析](docs/analytics/boards.md)、[多轮智能问数](docs/analytics/dialog.md)、[指标中心与通用查询](docs/analytics/metrics.md)、[数据中心与独立元数据库](docs/analytics/data-center.md)。支持 MySQL 和 PostgreSQL 只读视图、StaffOS 会话与数据授权。默认 Compose 只在本机提供 H2 演示。
+StaffOS 商业智能子产品，产品键 `analytics`。支持[项目空间与作品协作](docs/analytics/spaces.md)、[仪表板与自助分析](docs/analytics/boards.md)、[多轮智能问数](docs/analytics/dialog.md)、[指标中心与通用查询](docs/analytics/metrics.md)、[数据中心与独立元数据库](docs/analytics/data-center.md)。支持 MySQL 和 PostgreSQL 只读视图、StaffOS 会话与数据授权。默认 Compose 只在本机提供 H2 演示。
 
 **[打开接入指南](docs/analytics/integration.md)** · [实际运行清单](src/main/resources/META-INF/platform-manifest.yaml) · [授权示例](deploy/policy.example.json) · [隔离验收](tests/integration.py)
 

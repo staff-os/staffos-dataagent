@@ -183,6 +183,27 @@ def verify_boards(call):
     saved = call("boards/save", dict(revision=0, board=board), "manager")
     call("boards/render", dict(plan, id=saved["id"]), "reviewer", 403)
     call("boards/save", dict(id=saved["id"], revision=0, board=board), "manager", 409)
+    project = call("spaces/change", dict(action="save", name="测试空间", members=[], reviewers=[105], revision=0), "manager")
+    submit = dict(action="submit", id=project["id"], revision=1, board=saved["id"], version=1)
+    call("spaces/change", submit, "manager")
+    review = dict(id=project["id"], revision=2, board=saved["id"], approve=True, note="验证通过")
+    call("spaces/review", review, "manager", 403)
+    viewer = call("spaces", sid="reviewer")
+    assert not viewer["shared"] and viewer["pending"][0]["id"] == saved["id"]
+    call("spaces/review", review, "reviewer")
+    req = dict(plan, id=saved["id"])
+    assert call("boards/render", req, "reviewer")[0]["total"]["value"] == 10000000
+    call("boards/save", dict(id=saved["id"], revision=1, board=board), "reviewer", 403)
+    call("works", dict(id=saved["id"],revision=1,action="favorite"), "reviewer")
+    assert saved["id"] in call("spaces",sid="reviewer")["favorites"]
+    call("works", dict(id=saved["id"],revision=1,action="trash"), "manager")
+    call("boards/render", req, "reviewer", 403)
+    call("works", dict(id=saved["id"],revision=2,action="recover"), "manager")
+    call("boards/render", dict(req,revision=2), "reviewer", 403)
+    history = call("works", dict(id=saved["id"],revision=2,action="history"), "manager")
+    assert len(history) == 2
+    call("works", dict(id=saved["id"],revision=2,action="restore",version=1), "manager")
+    print("分享复核、收藏、回收与历史恢复验证通过")
     print("内置仪表板、联动、下钻与个人作品隔离验证通过")
 
 

@@ -78,6 +78,11 @@ def verify(page, origin):
     expect(frame.get_by_label("仪表板名称")).to_be_visible()
     click("取消")
     click("销售周报")
+    click("项目空间")
+    click("新建项目")
+    expect(frame.get_by_label("项目名称")).to_be_visible()
+    click("关闭")
+    click("销售周报")
     other = page.locator('a[href="/workspace/dataclassify"]')
     if other.count():
         other.first.click()

@@ -8,7 +8,7 @@ import Visual from './Visual.vue'
 import Pivot from './Pivot.vue'
 import MetricResult from './MetricResult.vue'
 
-defineProps<{catalog:Catalog}>()
+const props=defineProps<{catalog:Catalog;initial:string}>()
 const list=ref<Boards>()
 const library=ref<Library>()
 const data=ref<Directory>()
@@ -33,7 +33,7 @@ const fields=computed(()=>{
 })
 const dims=computed(()=>fields.value.filter(f=>['DIMENSION','TIME'].includes(f.role)))
 const times=computed(()=>fields.value.filter(f=>f.role==='TIME'))
-const isExample=computed(()=>['overview','returns'].includes(active.value?.id??''))
+const isExample=computed(()=>!list.value?.editable.includes(active.value?.id??''))
 async function perform(job:()=>Promise<void>) {
   if (busy.value) return
   error.value=''; busy.value=true
@@ -119,7 +119,7 @@ function save() {
     await load(asset.id)
   })
 }
-perform(()=>load())
+perform(()=>load(props.initial))
 </script>
 
 <template>

@@ -4,4 +4,4 @@ export interface Tile {
   title:string; metric:string; chart:keyof typeof charts; groups:string[]; window:string; time:string|null; compare:string; wide:boolean
 }
 export interface Board { title:string; tiles:Tile[] }
-export interface Boards { boards:Asset<Board>[]; edit:boolean }
+export interface Boards { boards:Asset<Board>[]; edit:boolean; editable:string[] }
