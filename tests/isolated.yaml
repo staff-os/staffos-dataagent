@@ -1,0 +1,31 @@
+services:
+  analytics-api:
+    image: staffos-dataagent-api:integration
+    depends_on:
+      warehouse:
+        condition: service_healthy
+  analytics-web:
+    image: staffos-dataagent-web:integration
+  warehouse:
+    image: postgres:16-alpine
+    networks: [analysis]
+    environment:
+      POSTGRES_PASSWORD: ${FIXTURE_PASSWORD:?仅供集成测试}
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+  fixture:
+    image: python:3.12-slim-bookworm
+    command: ["python", "/fixture.py"]
+    networks: [analysis, browser]
+    stop_grace_period: 1s
+    ports: ["127.0.0.1:${FIXTURE_PORT:?仅供集成测试}:8080"]
+    volumes: ["./tests/fixture.py:/fixture.py:ro"]
+networks:
+  browser: {}
+  analysis:
+    internal: true

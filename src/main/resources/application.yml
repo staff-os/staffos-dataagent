@@ -1,0 +1,20 @@
+server:
+  address: 127.0.0.1
+  port: 21120
+spring:
+  application:
+    name: staffos-dataagent
+  flyway:
+    enabled: false
+  jackson:
+    datatype:
+      enum:
+        fail-on-numbers-for-enums: true
+    deserialization:
+      fail-on-unknown-properties: true
+      fail-on-trailing-tokens: true
+      fail-on-reading-dup-tree-key: true
+dataagent:
+  mode: demo
+  demo:
+    regions: 华东,华北

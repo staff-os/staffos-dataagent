@@ -1,0 +1,151 @@
+# 评审用草案，独立试点环境确认标识未占用后再同步。
+schemaVersion: "1.0"
+product:
+  key: analytics
+  name: 商业智能分析
+  version: 0.1.0
+  productLine: DATA
+  embedMode: iframe-sdk
+  sort: 20
+routing:
+  frontend:
+    mountPath: /apps/analytics
+    uri: http://analytics-web:80
+    requiredPermission: analytics:entry
+  backend:
+    mountPath: /api/analytics
+    stripPrefix: 2
+    uri: lb://analytics-api
+menus:
+  - code: analytics:entry
+    name: 商业智能
+    path: /
+    sort: 10
+    permissions:
+      - code: analytics:catalog:read
+        name: 查看授权目录
+        type: API
+        method: GET
+        url: /catalog
+      - code: analytics:dashboard:list
+        name: 列出看板
+        type: API
+        method: GET
+        url: /dashboards
+      - code: analytics:dashboard:read
+        name: 读取看板定义
+        type: API
+        method: GET
+        url: /dashboards/*
+      - code: analytics:dashboard:render
+        name: 运行已发布或本人看板
+        type: API
+        method: POST
+        url: /dashboards/*/render
+  - code: analytics:explore
+    name: 探索与问数
+    path: /explore
+    sort: 20
+    permissions:
+      - code: analytics:query:run
+        name: 提交探索计划
+        type: API
+        method: POST
+        url: /queries
+      - code: analytics:chat:ask
+        name: 提交问题或追问
+        type: API
+        method: POST
+        url: /questions
+      - code: analytics:run:read
+        name: 查看本人分析任务
+        type: API
+        method: GET
+        url: /runs/*
+      - code: analytics:run:cancel
+        name: 取消本人分析任务
+        type: API
+        method: POST
+        url: /runs/*/cancel
+      - code: analytics:run:rate
+        name: 反馈分析结果
+        type: API
+        method: POST
+        url: /runs/*/feedback
+      - code: analytics:dashboard:create
+        name: 新建个人看板
+        type: API
+        method: POST
+        url: /dashboards
+      - code: analytics:dashboard:update
+        name: 保存个人看板
+        type: API
+        method: PUT
+        url: /dashboards/*
+  - code: analytics:govern
+    name: 指标管理
+    path: /metrics
+    sort: 30
+    permissions:
+      - code: analytics:metric:draft
+        name: 提交指标草稿
+        type: API
+        method: POST
+        url: /metrics/drafts
+      - code: analytics:metric:publish
+        name: 审核并发布指标
+        type: API
+        method: POST
+        url: /metrics/*/publish
+  - code: analytics:audit
+    name: 运行审计
+    path: /audit
+    sort: 40
+    permissions:
+      - code: analytics:audit:read
+        name: 查询脱敏运行审计
+        type: API
+        method: GET
+        url: /audit/events
+roleTemplates:
+  - code: analytics:pilot_viewer
+    name: 试点查看者
+    strategy: pending_approval
+    grants:
+      - analytics:entry
+      - analytics:catalog:read
+      - analytics:dashboard:list
+      - analytics:dashboard:read
+      - analytics:dashboard:render
+  - code: analytics:pilot_analyst
+    name: 试点分析师
+    strategy: pending_approval
+    grants:
+      - analytics:entry
+      - analytics:catalog:read
+      - analytics:dashboard:list
+      - analytics:dashboard:read
+      - analytics:dashboard:render
+      - analytics:explore
+      - analytics:query:run
+      - analytics:chat:ask
+      - analytics:run:read
+      - analytics:run:cancel
+      - analytics:run:rate
+      - analytics:dashboard:create
+      - analytics:dashboard:update
+  - code: analytics:pilot_steward
+    name: 试点指标负责人
+    strategy: pending_approval
+    grants:
+      - analytics:entry
+      - analytics:govern
+      - analytics:metric:draft
+      - analytics:metric:publish
+  - code: analytics:pilot_auditor
+    name: 试点审计员
+    strategy: pending_approval
+    grants:
+      - analytics:entry
+      - analytics:audit
+      - analytics:audit:read

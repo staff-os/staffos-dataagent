@@ -1,0 +1,17 @@
+# 与 compose.yaml 合并使用。只在隔离网络内由 StaffOS 网关转发。
+services:
+  analytics-api:
+    env_file:
+      - ${DATAAGENT_CONFIG:-.env.staffos}
+    environment:
+      DATAAGENT_MODE: staffos
+      DATAAGENT_POLICY: /app/access.json
+    volumes:
+      - type: bind
+        source: ${DATAAGENT_POLICY_FILE:-./.policy.json}
+        target: /app/access.json
+        read_only: true
+        bind:
+          create_host_path: false
+  analytics-web:
+    ports: !reset []

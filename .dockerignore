@@ -1,0 +1,8 @@
+**
+!deploy/
+!deploy/nginx.conf
+!target/
+!target/staffos-dataagent.jar
+!web/
+!web/dist/
+!web/dist/**

@@ -1,0 +1,77 @@
+
+package io.staffos.dataagent;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import java.io.IOException;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.server.ResponseStatusException;
+import org.yaml.snakeyaml.Yaml;
+
+import io.staffos.dataagent.DataSettings.Mode;
+import io.staffos.dataagent.DataSettings.Settings;
+import io.staffos.dataagent.SalesPlan.Dimension;
+import io.staffos.dataagent.SalesPlan.Metric;
+
+class ContractTest {
+	@Test
+	@SuppressWarnings("unchecked")
+	void publishedApiMatchesManifest() throws IOException {
+		Map<String, Object> manifest;
+		try (var input = getClass().getResourceAsStream("/META-INF/platform-manifest.yaml")) {
+			manifest = new Yaml().load(input);
+		}
+		var endpoints = new HashSet<String>();
+		for (var method : SalesController.class.getDeclaredMethods()) {
+			var get = method.getAnnotation(GetMapping.class);
+			var post = method.getAnnotation(PostMapping.class);
+			if (get != null) endpoints.add("GET " + get.value()[0]);
+			if (post != null) endpoints.add("POST " + post.value()[0]);
+		}
+		var entries = new java.util.HashMap<String, String>();
+		for (var menu : (List<Map<String, Object>>) manifest.get("menus")) {
+			for (var permission : (List<Map<String, String>>) menu.get("permissions")) {
+				String key = permission.get("method") + " " + permission.get("url");
+				assertThat(entries.put(key, permission.get("code"))).isNull();
+			}
+		}
+		assertThat(entries.keySet()).isEqualTo(endpoints);
+		assertThat(entries).isEqualTo(Map.of("GET /catalog", "analytics:catalog:read", "POST /queries", "analytics:query:run", "POST /questions",
+			"analytics:chat:ask", "POST /dashboards/sales/render", "analytics:dashboard:render"));
+	}
+
+	@Test
+	void demoCannotPointAtExternalDatabase() {
+		assertThatThrownBy(() -> new Settings(Mode.DEMO, "jdbc:postgresql://warehouse/analysis", null, null, null, null, null, null, null, null))
+			.isInstanceOf(IllegalArgumentException.class);
+		assertThatThrownBy(() -> new Settings(Mode.STAFFOS, null, null, null, null, null, null, null, null, null)).isInstanceOf(IllegalArgumentException.class);
+	}
+
+	@Test
+	void noDuplicateAggregationAndNoEmptyScope() {
+		var grant = new SalesScope.Grant(1L, 101L, List.of("华东"), Set.of("华东"), List.of("线上"), List.of(Metric.NET), List.of(Dimension.REGION));
+		assertThatThrownBy(() -> grant.resolve(true, true, true)).isInstanceOf(ResponseStatusException.class);
+		assertThatThrownBy(
+			() -> new SalesScope(1, 101, List.of("华东"), List.of("线上"), List.of(Metric.NET, Metric.NET), List.of(Dimension.REGION), true, true, true))
+			.isInstanceOf(ResponseStatusException.class);
+	}
+
+	@Test
+	void hiddenDimensionCannotBeUsedInFiltersOrGroups() {
+		var scope = new SalesScope(1, 101, List.of("华东"), List.of("线上"), List.of(Metric.NET), List.of(Dimension.REGION), true, true, true);
+		assertThat(scope.visibleChannels()).isEmpty();
+		assertThatThrownBy(() -> scope.check(new SalesPlan(Metric.NET, Dimension.REGION, null, "线上"))).isInstanceOf(ResponseStatusException.class);
+		assertThatThrownBy(() -> scope.check(new SalesPlan(Metric.NET, Dimension.CHANNEL, null, null))).isInstanceOf(ResponseStatusException.class);
+		var base = new SalesPlan(Metric.NET, Dimension.REGION, null, null);
+		assertThatThrownBy(() -> base.interpret("只看线上", scope)).isInstanceOf(ResponseStatusException.class);
+		assertThat(base.interpret("上周净收款", scope)).isEqualTo(base);
+	}
+}

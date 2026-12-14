@@ -1,0 +1,86 @@
+"""仅用于无外部网络的合成测试，模拟网关会话和模型协议。"""
+import http.client
+import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+class Fixture(BaseHTTPRequestHandler):
+    revoked = False
+
+    def send_body(self, code, body, mime="application/json"):
+        self.send_response(code)
+        self.send_header("Content-Type", mime)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def reply(self, body):
+        self.send_body(200, json.dumps(body).encode())
+
+    def session(self, sid):
+        if self.headers.get("Cookie") != f"STAFFOS_SID={sid}" or self.headers.get("Authorization"):
+            return self.send_error(400)
+        if sid == "expired" or (sid == "revoke" and Fixture.revoked):
+            return self.send_error(401)
+        perms = ["entry", "catalog:read", "dashboard:render"]
+        if sid != "viewer":
+            perms += ["query:run", "chat:ask"]
+        if sid == "missing":
+            perms.remove("entry")
+        data = {
+            "user": {"userId": 102 if sid == "unassigned" else 101,
+                     "tenantId": 1, "pwdMustChange": sid == "change", "accountExpireAt": None},
+            "permissions": ["analytics:" + p for p in perms],
+            "products": [] if sid == "hidden" else [{"productKey": "analytics"}],
+            "superAdmin": True,
+        }
+        self.reply({"code": 200, "data": data})
+
+    def model(self, body):
+        assert not self.headers.get("Cookie")
+        assert not self.headers.get("X-Platform-User-Id")
+        request = json.loads(body)
+        assert request["model"] == "fixture-model"
+        assert request["chat_template_kwargs"] == {"enable_thinking": False}
+        prompt = request["messages"][1]["content"]
+        assert all(word not in prompt for word in ("tenantId", "userId", "华北", "PAID", "REFUND", "35000000"))
+        context = json.loads(prompt)
+        question = context["question"]
+        plan = context["current"]
+        if question == "离线":
+            return self.send_error(503)
+        if question == "截断":
+            return self.reply({"choices": [{"finish_reason": "length", "message": {"content": "{}"}}]})
+        if question == "撤权":
+            Fixture.revoked = True
+        patch = {"非法": {"sql": "invalid"}, "越界": {"region": "华北"}, "隐藏": {"metric": "PAID"}}
+        plan.update(patch.get(question, {"channel": "线上"}))
+        if question == "歧义":
+            plan = {"clarify": True}
+        self.reply({"choices": [{"message": {"content": json.dumps(plan)}}]})
+
+    def handle_api(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        cookie = self.headers.get("Cookie", "")
+        sid = next((c.strip()[12:] for c in cookie.split(";") if c.strip().startswith("STAFFOS_SID=")), "")
+        if self.path == "/auth/me":
+            return self.session(sid)
+        if self.path == "/v1/chat/completions":
+            return self.model(body)
+        web = self.path.startswith("/apps/analytics/")
+        api = self.path.startswith("/api/analytics/")
+        if not web and not api:
+            return self.send_error(404)
+        upstream = http.client.HTTPConnection("analytics-web" if web else "analytics-api:21120", timeout=25)
+        headers = {k: v for k, v in self.headers.items() if k.lower() in ("content-type", "cookie", "origin", "x-analytics-request")}
+        headers.update({"X-Platform-User-Id": "102" if sid == "unassigned" else "101",
+                        "X-Platform-Tenant-Id": "2" if sid == "mismatch" else "1",
+                        "X-Platform-Session-Id": sid})
+        upstream.request(self.command, "/" + self.path.split("/", 3)[3], body, headers)
+        response = upstream.getresponse()
+        self.send_body(response.status, response.read(), response.getheader("Content-Type", "application/json"))
+        upstream.close()
+
+    do_GET = do_POST = handle_api
+
+
+ThreadingHTTPServer(("0.0.0.0", 8080), Fixture).serve_forever()

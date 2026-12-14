@@ -1,0 +1,42 @@
+name: staffos-dataagent
+services:
+  analytics-api:
+    image: staffos-dataagent-api:local
+    build:
+      context: .
+      dockerfile: deploy/api.Dockerfile
+      args:
+        JAVA_IMAGE: ${JAVA_IMAGE:-eclipse-temurin:21-jre}
+    environment:
+      SERVER_ADDRESS: 0.0.0.0
+      SERVER_PORT: 21120
+      DATAAGENT_DEMO_REGIONS: ${DEMO_REGIONS-华东,华北}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:21120/healthz"]
+      start_period: 25s
+      interval: 5s
+      timeout: 3s
+      retries: 8
+    networks: [analysis]
+
+  analytics-web:
+    image: staffos-dataagent-web:local
+    build:
+      context: .
+      dockerfile: deploy/web.Dockerfile
+      args:
+        NGINX_IMAGE: ${NGINX_IMAGE:-nginx:1.31.4}
+    depends_on:
+      analytics-api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${DATAAGENT_PORT:-21120}:80"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 8
+    networks: [analysis]
+
+networks:
+  analysis: {}

@@ -1,0 +1,182 @@
+<script setup lang="ts">
+import { computed, defineAsyncComponent, ref, onBeforeUnmount } from 'vue'
+import { ApiError, bridge, catalog, notifyPortal, type Catalog, change, money, query, rate, value, type Analysis, type Plan } from './sales'
+const ComparisonChart = defineAsyncComponent(() => import('./ComparisonChart.vue'))
+
+const info = ref<Catalog>()
+const initial = computed<Plan>(() => ({
+  metric: info.value?.metrics[0].code ?? 'NET', groupBy: info.value?.dimensions[0] ?? 'REGION',
+  region: null, channel: null,
+}))
+const embedded = ref(false)
+function portal(event: MessageEvent) {
+  if (window.parent === window || event.source !== window.parent || event.origin !== location.origin || event.data?.channel !== bridge) return
+  const { type, payload } = event.data
+  if (type === 'PORTAL_INIT' && payload?.productKey === 'analytics') embedded.value = payload.hideChrome === true
+  else if (type !== 'THEME_CHANGE') return
+  document.documentElement.classList.toggle('dark', payload?.theme === 'dark')
+}
+window.addEventListener('message', portal)
+onBeforeUnmount(() => window.removeEventListener('message', portal))
+notifyPortal('ROUTE_SYNC', { path: '/', title: '销售周报' })
+const data = ref<Analysis>()
+const plan = computed(() => data.value?.plan ?? initial.value)
+const total = computed(() => data.value?.total)
+const metric = computed(() => plan.value.metric)
+const dimension = computed(() => plan.value.groupBy === 'REGION' ? '区域' : '渠道')
+const impact = computed(() => data.value?.rows.slice().sort((a,b) => Math.abs(b.delta) - Math.abs(a.delta))[0])
+const pending = ref(false)
+const error = ref('')
+const question = ref('')
+const lastQuestion = ref('')
+const history = ref<Plan[]>([])
+const selected = computed(() => info.value?.metrics.find(m => m.code === metric.value))
+const canDrill = computed(() => info.value?.canQuery && info.value.dimensions.length > 1)
+const options = computed(() => {
+  if (!info.value) return []
+  const { metrics, dimensions, channels } = info.value
+  const group = (i: number) => dimensions[i] === 'CHANNEL' ? '渠道' : '区域'
+  return ['上周' + metrics[0].name + '按' + group(0) + '拆分',
+    ...(channels.length ? ['只看' + channels[0]] : []),
+    ...(metrics.length > 1 ? [metrics.at(-1)!.name + '按' + group(dimensions.length - 1) + '拆分'] : [])]
+})
+const range = computed(() => {
+  if (!data.value) return ''
+  const end = new Date(data.value.snapshot.endExclusive)
+  end.setUTCDate(end.getUTCDate() - 1)
+  return data.value.snapshot.currentStart.replaceAll('-', '.') + ' — ' + end.toISOString().slice(5,10).replace('-', '.')
+})
+async function load(update: Partial<Plan> = {}, text?: string, action: 'push'|'undo'|'reset' = 'push') {
+  if (pending.value) return
+  pending.value = true
+  error.value = ''
+  try {
+    if (action === 'reset') {
+      data.value = undefined
+      lastQuestion.value = ''
+    }
+    if (!info.value || action === 'reset') info.value = await catalog()
+    const next = await query(info.value, action === 'reset' ? initial.value : { ...plan.value, ...update }, text)
+    if (next.total && info.value.metrics.some(m => next.total?.current[m.code] == null)) throw new ApiError(409)
+    if (action === 'reset') history.value = []
+    else if (action === 'undo') history.value.pop()
+    else if (data.value && JSON.stringify(next.plan) !== JSON.stringify(plan.value)) {
+      history.value = [...history.value.slice(-19), plan.value]
+    }
+    data.value = next
+    lastQuestion.value = text ?? ''
+    question.value = ''
+  } catch (e) {
+    if (!(e instanceof ApiError) || ![400, 502].includes(e.status)) {
+      info.value = undefined
+      data.value = undefined
+      history.value = []
+      lastQuestion.value = ''
+      question.value = ''
+    }
+    error.value = e instanceof Error && !(e instanceof TypeError || e instanceof DOMException)
+      ? e.message : '暂时无法连接分析服务，请稍后重试。'
+  } finally {
+    pending.value = false
+  }
+}
+function drill(label: string) {
+  if (!canDrill.value) return
+  if (plan.value.groupBy === 'REGION') load({ region: label, groupBy: 'CHANNEL' })
+  else load({ channel: label, groupBy: 'REGION' })
+}
+function filter(event: Event, key: 'channel'|'region') {
+  const el = event.target as HTMLSelectElement
+  const selected = el.value || null
+  el.value = plan.value[key] ?? ''
+  load({ [key]: selected })
+}
+load()
+</script>
+
+<template>
+  <header v-if="!embedded"><div class="wrap top">
+    <div class="logo" aria-hidden="true"><i></i><i></i><i></i></div>
+    <b>StaffOS</b><span class="product">DataAgent</span><small v-if="info">{{ info.source === 'demo' ? '本地演示 · 模拟数据' : 'StaffOS · 已认证' }}</small>
+  </div></header>
+  <main class="wrap" :aria-busy="pending">
+    <div class="head">
+      <div>
+        <h1>销售周报 <small v-if="info?.snapshot.batch.startsWith('acceptance-')" class="sample">验收样本</small></h1>
+        <p>{{ range }} <span v-if="range"> · 与前一自然周对比</span></p>
+      </div>
+      <div class="controls" v-if="info">
+        <select v-if="info.regions.length" aria-label="区域" :disabled="pending" :value="plan.region ?? ''" @change="filter($event, 'region')">
+          <option value="">全部区域</option><option v-for="r in info.regions" :key="r">{{ r }}</option>
+        </select>
+        <select v-if="info.channels.length" aria-label="渠道" :disabled="pending" :value="plan.channel ?? ''" @change="filter($event, 'channel')">
+          <option value="">全部渠道</option><option v-for="c in info.channels" :key="c">{{ c }}</option>
+        </select>
+        <button :disabled="pending || !history.length" @click="load(history[history.length-1], undefined, 'undo')">撤销</button>
+        <button :disabled="pending" @click="load(initial, undefined, 'reset')">重置</button>
+      </div>
+    </div>
+    <form v-if="info?.canAsk" @submit.prevent="question.trim() && load({}, question.trim())">
+      <div class="input">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+        <input aria-label="问数" v-model="question" :disabled="pending" maxlength="120" :placeholder="options[0]">
+        <button class="primary" :disabled="pending || !question.trim()">{{ pending ? '查询中' : '问数 ↵' }}</button>
+      </div>
+      <div class="examples">{{ info.planner === 'llm' ? '大模型问数 · 请勿输入敏感信息' : '规则问数 · 试试' }}
+        <button type="button" v-for="q in options" :key="q" :disabled="pending" @click="load({}, q)">{{ q }}</button>
+      </div>
+    </form>
+    <p role="alert" v-if="error">{{ error }}{{ data ? ' 下方保留上次结果。' : '' }} <button v-if="!info" @click="load()">重新加载</button></p>
+    <p v-if="lastQuestion" class="last">已应用问法「{{ lastQuestion }}」</p>
+    <template v-if="data && total && info && selected">
+      <div class="stats">
+        <button v-for="{ code: k, name } in info.metrics" :key="k" class="card stat" :aria-pressed="metric === k" :disabled="pending || !info.canQuery" @click="load({ metric: k })">
+          <span>{{ name }}</span><strong>{{ money(value(total.current,k)) }} <em>万元</em></strong>
+          <span class="sub">前一周 {{ money(value(total.previous,k)) }}
+            <b :class="{down: value(total.current,k) < value(total.previous,k)}">{{ rate(value(total.current,k), value(total.previous,k)) }}</b>
+          </span>
+        </button>
+      </div>
+      <div class="split">
+        <section class="card">
+          <div class="line"><h2>{{ selected.name }}对比</h2>
+            <div class="tabs" v-if="canDrill"><button v-for="g in info.dimensions" :key="g" :aria-pressed="plan.groupBy === g"
+              :disabled="pending" @click="load({groupBy:g})">{{ g === 'REGION' ? '区域' : '渠道' }}</button></div>
+          </div>
+          <p class="legend"><i></i>上周<i></i>前一周<span>单位 · 万元</span></p>
+          <ComparisonChart :data="data" @drill="drill"/>
+        </section>
+        <section class="card explanation" aria-live="polite">
+          <h2>变化解读</h2>
+          <strong>{{ change(total.delta) }}</strong>
+          <div>上周{{ selected.name }}为 {{ money(value(total.current,metric)) }} 万元，前一周为 {{ money(value(total.previous,metric)) }} 万元。</div>
+          <div v-if="impact && data.rows.length > 1">{{ dimension }}中，{{ impact.label }}的金额变动最大，较前一周{{ change(impact.delta) }}。</div>
+          <p>计算口径 · v{{ selected.version }}<br>{{ selected.formula }}</p>
+        </section>
+      </div>
+      <section class="card detail">
+        <div class="line"><h2>{{ dimension }}明细</h2><p>{{ canDrill ? '点击名称下钻 · ' : '' }}单位为万元</p></div>
+        <div class="table"><table>
+          <thead><tr><th>{{ dimension }}</th><th>前一周</th><th>上周</th><th>差额</th><th>环比</th></tr></thead>
+          <tbody><tr v-for="(r,i) in [...data.rows, total]" :key="r.label">
+            <td><button v-if="canDrill && i < data.rows.length" :disabled="pending" @click="drill(r.label)">{{ r.label }} ↗</button><template v-else>{{ r.label }}</template></td>
+            <td>{{ money(value(r.previous,metric)) }}</td><td>{{ money(value(r.current,metric)) }}</td>
+            <td>{{ r.delta > 0 ? '+' : '' }}{{ money(r.delta) }}</td>
+            <td>{{ rate(value(r.current,metric),value(r.previous,metric)) }}</td>
+          </tr></tbody>
+        </table></div>
+      </section>
+      <details class="dictionary card">
+        <summary>指标口径与别名</summary>
+        <div v-for="m in info.metrics" :key="m.code">
+          <b>{{ m.name }} · v{{ m.version }}</b>
+          <span>{{ m.formula }}</span>
+          <p>也可问「{{ m.aliases.join('」「') }}」</p>
+        </div>
+      </details>
+      <p class="foot">{{ info.source === 'demo' ? '模拟账本' : 'PostgreSQL 只读视图' }} · {{ info.topic }} · 批次 {{ data.snapshot.batch }}<br>按入账日统计成功流水，退款计入退款发生周。前一周金额非正时不计算环比。</p>
+    </template>
+    <section v-else-if="data" class="card empty">当前条件下没有流水。<button @click="load(initial, undefined, 'reset')">清空筛选</button></section>
+    <p v-else-if="pending">正在加载销售数据…</p>
+  </main>
+</template>

@@ -1,0 +1,6 @@
+# 只用于本机模拟账本上的模型评测。密钥从忽略的本机文件注入。
+services:
+  analytics-api:
+    env_file: [.env.model]
+    environment:
+      DATAAGENT_MODE: demo

@@ -1,0 +1,11 @@
+[
+  {
+    "tenantId": 1,
+    "userId": 101,
+    "regions": ["华东", "华北"],
+    "deniedRegions": ["华北"],
+    "channels": ["线上", "线下"],
+    "dimensions": ["REGION", "CHANNEL"],
+    "metrics": ["NET", "PAID", "REFUND"]
+  }
+]

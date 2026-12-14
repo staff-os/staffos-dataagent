@@ -1,0 +1,70 @@
+"""使用已授权的验收会话测试 StaffOS 门户，最后注销本次会话。"""
+import os
+import re
+from pathlib import Path
+
+from playwright.sync_api import expect, sync_playwright
+
+
+def verify(page, origin):
+    failures = []
+    page.on("pageerror", lambda error: failures.append(str(error)))
+    page.goto(origin + "/")
+    card = page.locator('.products a[href="/workspace/analytics"]')
+    expect(card).to_contain_text("DataAgent", timeout=15000)
+    card.click()
+    frame = page.frame_locator('iframe[src="/apps/analytics/"]')
+    expect(frame.locator(".sample")).to_have_text("验收样本", timeout=15000)
+    expect(frame.locator(".stat").first).to_contain_text("96 万元")
+    expect(frame.locator(".examples")).to_contain_text("大模型问数")
+    expect(frame.locator("header")).to_have_count(0)
+    expect(page).to_have_title(re.compile("销售周报"))
+    expect(frame.locator(".chart svg")).to_be_visible()
+    Path("target").mkdir(exist_ok=True)
+    page.screenshot(path="target/staffos-portal.png", animations="disabled")
+    frame.get_by_role("button", name="华东 ↗").click()
+    expect(frame.locator(".stat").first).to_contain_text("44 万元")
+    box = frame.get_by_label("问数", exact=True)
+    box.fill("保持地区不变，把范围缩到网上成交的那部分")
+    with page.expect_response("**/api/analytics/questions") as reply:
+        box.press("Enter")
+    assert reply.value.status == 200, reply.value.status
+    expect(frame.locator(".stat").first).to_contain_text("32 万元")
+    expect(frame.get_by_label("区域", exact=True)).to_have_value("华东")
+    expect(frame.get_by_label("渠道", exact=True)).to_have_value("线上")
+    other = page.locator('a[href="/workspace/dataclassify"]')
+    if other.count():
+        other.first.click()
+        expect(page.locator('iframe[src="/apps/dataclassify/"]')).to_be_visible()
+        expect(page).not_to_have_title(re.compile("销售周报"))
+        page.locator('a[href="/workspace/analytics"]').first.click()
+        expect(frame.locator(".stat").first).to_contain_text("96 万元", timeout=15000)
+        expect(page).to_have_title(re.compile("销售周报"))
+        print("跨产品切换通过")
+    page.reload()
+    expect(frame.locator(".stat").first).to_contain_text("96 万元", timeout=15000)
+    expect(page).to_have_title(re.compile("销售周报"))
+    assert not failures, failures
+    print("门户入口、标题同步、指标、下钻、Qwen3 追问与刷新通过")
+
+
+def run(origin, session, args=None):
+    with sync_playwright() as driver:
+        browser = driver.chromium.launch(args=args or [])
+        page = browser.new_page(viewport={"width": 1440, "height": 1080})
+        page.context.add_cookies([dict(name="STAFFOS_SID", value=session, url=origin, httpOnly=True)])
+        try:
+            verify(page, origin)
+        finally:
+            page.goto(origin + "/")
+            status = page.evaluate("""async () => {
+                await fetch('/auth/logout', {method:'POST'})
+                return (await fetch('/api/analytics/catalog')).status
+            }""")
+            browser.close()
+        assert status == 401, status
+        print("退出后重新请求目录被拒绝")
+
+
+if __name__ == "__main__":
+    run(os.environ["STAFFOS_ORIGIN"].rstrip("/"), os.environ["STAFFOS_TEST_SESSION"])

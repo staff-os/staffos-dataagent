@@ -1,0 +1,54 @@
+schemaVersion: "1.0"
+product:
+  key: analytics
+  name: DataAgent 智能分析
+  description: 销售周报、指标查询、区域与渠道下钻和智能问数
+  version: 0.2.0
+  productLine: DATA
+  embedMode: iframe-sdk
+  sort: 20
+routing:
+  frontend:
+    mountPath: /apps/analytics
+    uri: http://analytics-web:80
+    requiredPermission: analytics:entry
+  backend:
+    mountPath: /api/analytics
+    stripPrefix: 2
+    uri: http://analytics-api:21120
+    healthCheck: /healthz
+menus:
+  - code: analytics:entry
+    name: 销售周报
+    path: /
+    sort: 10
+    permissions:
+      - code: analytics:catalog:read
+        name: 查看授权目录
+        type: API
+        method: GET
+        url: /catalog
+      - code: analytics:dashboard:render
+        name: 查看固定销售周报
+        type: API
+        method: POST
+        url: /dashboards/sales/render
+      - code: analytics:query:run
+        name: 自助分析
+        type: API
+        method: POST
+        url: /queries
+      - code: analytics:chat:ask
+        name: 智能问数
+        type: API
+        method: POST
+        url: /questions
+roleTemplates:
+  - code: analytics:pilot_viewer
+    name: 周报查看者
+    strategy: pending_approval
+    grants: [analytics:entry, analytics:catalog:read, analytics:dashboard:render]
+  - code: analytics:pilot_analyst
+    name: 周报分析师
+    strategy: pending_approval
+    grants: [analytics:entry, analytics:catalog:read, analytics:dashboard:render, analytics:query:run, analytics:chat:ask]
