@@ -19,7 +19,7 @@ def measure(port):
             try:
                 page.context.add_cookies([dict(name="STAFFOS_SID", value="load" + str(i), url=origin)])
                 page.goto(origin + "/apps/analytics/")
-                expect(page.locator(".stat").first).to_be_visible(timeout=15000)
+                expect(page.locator(".score strong").first).to_be_visible(timeout=25000)
                 for name in samples:
                     start = time.perf_counter()
                     if name == "overview":

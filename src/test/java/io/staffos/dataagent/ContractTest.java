@@ -29,7 +29,7 @@ class ContractTest {
 			manifest = new Yaml().load(input);
 		}
 		var endpoints = new HashSet<String>();
-		for (var type : List.of(SalesController.class, DataController.class, MetricController.class, DialogController.class, BoardController.class, SpaceController.class, ReportController.class, OperationsController.class))
+		for (var type : List.of(SalesController.class, DataController.class, MetricController.class, DialogController.class, BoardController.class, SpaceController.class, ReportController.class, OperationsController.class, StudyController.class))
 			for (var method : type.getDeclaredMethods()) {
 				var get = method.getAnnotation(GetMapping.class);
 				var post = method.getAnnotation(PostMapping.class);
@@ -61,7 +61,9 @@ class ContractTest {
 			Map.entry("POST /reports/run", "analytics:report:run"),
 			Map.entry("POST /reports/export", "analytics:report:export"),
 			Map.entry("POST /reports/subscribe", "analytics:report:subscribe"));
-		assertThat(entries.entrySet()).contains(Map.entry("POST /data/profile", "analytics:data:profile"),
+		assertThat(entries.entrySet()).contains(Map.entry("GET /studies", "analytics:study:read"),
+			Map.entry("POST /studies/run", "analytics:study:run"),
+			Map.entry("POST /studies/save", "analytics:study:edit"), Map.entry("POST /data/profile", "analytics:data:profile"),
 			Map.entry("GET /operations", "analytics:ops:read"),
 			Map.entry("POST /operations/model", "analytics:model:manage"),
 			Map.entry("POST /jobs", "analytics:run:submit"),

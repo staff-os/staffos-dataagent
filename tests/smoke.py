@@ -31,6 +31,25 @@ def verify(url):
         errors = []
         page.on("pageerror", lambda err: errors.append(str(err)))
         page.goto(url)
+        expect(page.locator(".score strong")).to_contain_text("80 万元",timeout=15000)
+        expect(page.locator(".verified")).to_have_text("✓ 差额已对平")
+        expect(page.locator(".drivers")).to_contain_text("125.0%")
+        page.screenshot(path="target/analysis.png", animations="disabled")
+        def study_click(name):
+            page.get_by_role("button", name=name, exact=True).first.click()
+        study_click("下钻 华东")
+        expect(page.locator(".score strong")).to_contain_text("35 万元")
+        study_click("计算依据")
+        expect(page.locator(".lineage")).to_contain_text("REFUND@1")
+        page.get_by_label("分析名称").fill("分区拆解")
+        study_click("保存路径")
+        expect(page.get_by_role("status")).to_contain_text("已保存路径")
+        study_click("返回上一步")
+        expect(page.locator(".score strong")).to_contain_text("80 万元")
+        page.get_by_role("button", name=re.compile("^我的分析（")).click()
+        page.locator(".records button").first.click()
+        expect(page.locator(".score strong")).to_contain_text("35 万元")
+        study_click("销售周报")
         expect(page.locator(".stat").first).to_contain_text("80 万元")
         expect(page.locator(".chart svg")).to_be_visible()
         page.screenshot(path="target/desktop.png", full_page=True, animations="disabled")
@@ -117,6 +136,9 @@ def verify(url):
         expect(frame.locator(".answer p").first).to_contain_text("线上")
         click("正确")
         expect(frame.get_by_role("button", name="正确", exact=True)).to_have_attribute("aria-pressed", "true")
+        click("进入深度分析")
+        expect(frame.locator(".filters")).to_contain_text("线上")
+        expect(frame.locator(".score strong")).to_be_visible()
         click("销售周报")
         click("仪表板")
         expect(frame.locator(".widget")).to_have_count(3, timeout=15000)
@@ -172,6 +194,7 @@ def verify(url):
         expect(frame.get_by_role("status")).to_contain_text("已完成", timeout=15000)
         page.set_viewport_size({"width": 390, "height": 840})
         for section in [
+            "深度分析",
             "智能问数",
             "仪表板",
             "项目空间",

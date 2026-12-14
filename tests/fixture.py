@@ -62,6 +62,7 @@ class Fixture(BaseHTTPRequestHandler):
                 "run:submit",
                 "run:read",
                 "run:cancel",
+                "study:read", "study:run", "study:edit",
             ]
         if sid == "missing":
             perms.remove("entry")

@@ -17,7 +17,7 @@ import {
 import MetricLineage from './catalog/MetricLineage.vue'
 import MetricResult from './MetricResult.vue'
 
-const props = defineProps<{ jobs: boolean; dataset: string }>()
+const props = defineProps<{ jobs: boolean; dataset: string; studies: boolean }>()
 const scopeDataset = ref(props.dataset)
 interface Job {
   id: string
@@ -67,6 +67,7 @@ const directory = ref<Directory>()
 const busy = ref(false)
 const error = ref('')
 const notice = ref('')
+const emit = defineEmits<{ study: [plan: Query] }>()
 const inspected = ref<Release>()
 const kind = ref('')
 const filter = ref('')
@@ -245,13 +246,7 @@ perform(load)
         <p>{{ selected?.spec.meaning ?? '查询已发布指标，按业务名称、同义词或口径搜索。' }}</p>
       </div>
       <div class="controls">
-        <button
-          v-if="selected"
-          :disabled="busy"
-          @click="backToLibrary"
-        >
-          返回指标列表
-        </button>
+        <button v-if="selected" :disabled="busy" @click="backToLibrary">返回指标列表</button>
         <template v-else
           ><button v-if="scopeDataset" @click="scopeDataset = ''">清除数据集筛选 ×</button
           ><input type="search" placeholder="搜索指标或术语" v-model="filter" />
@@ -315,6 +310,7 @@ perform(load)
         任务{{ jobStates[job.state] ?? job.state }} · {{ job.elapsedMs }} ms
         <button v-if="job.cancellable" @click="cancel">取消任务</button>
       </p>
+      <button v-if="result && studies" class="primary" @click="emit('study', result.query)">进入深度分析</button>
       <MetricResult v-if="result" :result="result" />
     </template>
     <template v-else-if="library">

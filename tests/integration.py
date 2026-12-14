@@ -127,7 +127,7 @@ def verify_center(call, slow_test):
     profile = call("data/profile", selection, "member")
     rows = call("data/preview", selection, "member")["rows"]
     assert profile["rows"] == len(rows) and profile["limit"] == 10000
-    assert all(col["distinctValues"] == 1 for col in profile["columns"] if col["field"]["key"] in ["region","channel"])
+    assert all(col["distinctValues"] == 1 for col in profile["columns"] if col["field"]["key"] in ["region", "channel"])
     assert 0 < len(rows) <= 20 and all(r["region"] == "华东" and r["channel"] == "线上" for r in rows)
     lib = call("metrics", sid="manager")
     assert len(lib["current"]) == 10
@@ -181,6 +181,54 @@ def verify_center(call, slow_test):
     call("data/access", dict(revision=0, policy=dict(grant, subject="USER", member=104, enabled=False)), "manager")
     call("data", sid="member", expected=403)
     print("连接引用、版本并发、发布、权限继承与个人停用验证通过")
+
+
+def verify_studies(call):
+    from datetime import date, timedelta
+
+    end = date.fromisoformat(call("metrics", sid="manager")["end"])
+    q = dict(
+        metric="NET@2",
+        groups=["region"],
+        filters={},
+        time="posted_day",
+        start=str(end - timedelta(days=7)),
+        end=str(end),
+        compare="PREVIOUS",
+    )
+    result = call("studies/run", q, "manager")
+    assert result["reconciled"] == -20000000
+    assert sum(f["effect"] for f in result["factors"]) == -20000000
+    assert [d["contribution"] for d in result["drivers"]] == [125, -25]
+    grouped = call(
+        "studies/run",
+        dict(q, groups=["region", "channel"], start=str(end - timedelta(days=7)), end=str(end - timedelta(days=5))),
+        "manager",
+    )
+    assert any(d["singlePeriod"] for d in grouped["drivers"])
+    rate = call("studies/run", dict(q, metric="RETURN_RATE@1"), "manager")
+    assert not rate["drivers"] and rate["reason"]
+    call("studies/run", dict(q, filters={"region": "华南"}), "manager", 403)
+    call("studies/run", dict(q, userId=103), "manager", 400)
+    call("studies", sid="viewer", expected=403)
+    edit = dict(title="季度跟踪", revision=0, remove=False, steps=[dict(query=q, chart="BAR")])
+    call("studies/save", dict(edit, steps=edit["steps"] * 9), "manager", 400)
+    call(
+        "studies/save",
+        dict(edit, steps=[dict(query=dict(q, filters={"channel": "未知"}), chart="BAR")]),
+        "manager",
+        403,
+    )
+    asset = call("studies/save", edit, "manager")
+    saved = dict(edit, id=asset["id"], revision=1)
+    assert not call("studies", sid="reviewer")["items"]
+    assert not "result" in call("studies", sid="manager")["items"][0]["body"]
+    call("studies/save", saved, "reviewer", 403)
+    call("studies/save", saved, "manager")
+    call("studies/save", saved, "manager", 409)
+    call("studies/save", dict(saved, revision=2, remove=True), "manager")
+    assert not call("studies", sid="manager")["items"]
+    print("归因核对、单期分组、非可加指标、分析路径隔离与版本冲突通过")
 
 
 def verify_dialog(call):
@@ -506,6 +554,7 @@ DATAAGENT_POLICY_FILE=./{root}/policy.json
         call = verify(origin)
         verify_center(call, slow_test)
         verify_dialog(call)
+        verify_studies(call)
         verify_boards(call)
         verify_reports(call)
         verify_operations(call)

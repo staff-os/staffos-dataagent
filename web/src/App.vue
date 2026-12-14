@@ -17,6 +17,13 @@ import {
 const Operations = defineAsyncComponent(() => import('./Operations.vue'))
 const Reports = defineAsyncComponent(() => import('./Reports.vue'))
 const Spaces = defineAsyncComponent(() => import('./Spaces.vue'))
+import type { Query } from './metrics'
+const Studio = defineAsyncComponent(() => import('./studio/AnalysisStudio.vue'))
+const incoming = ref<Query>()
+function study(query: Query) {
+  navigate('studio')
+  incoming.value = query
+}
 const sourceDataset = ref('')
 function relatedMetrics(id: string) {
   navigate('metrics')
@@ -59,6 +66,7 @@ onBeforeUnmount(() => window.removeEventListener('message', portal))
 notifyPortal('ROUTE_SYNC', { path: '/', title: '销售周报' })
 const section = ref('sales')
 const sections = {
+  studio: '深度分析',
   sales: '销售周报',
   dialog: '智能问数',
   boards: '仪表板',
@@ -71,6 +79,7 @@ const sections = {
   operations: '运行管理',
 }
 const visible = computed(() => ({
+  studio: info.value?.studies,
   sales: true,
   dialog: info.value?.dialog,
   boards: info.value?.boards,
@@ -85,7 +94,9 @@ const visible = computed(() => ({
 function navigate(key: keyof typeof sections) {
   sourceDataset.value = ''
   boardId.value = ''
+  incoming.value = undefined
   section.value = key
+  if (key === 'sales' && !data.value) load()
   notifyPortal('ROUTE_SYNC', { path: '/' + key, title: sections[key] })
 }
 const data = ref<Analysis>()
@@ -176,6 +187,7 @@ function filter(event: Event, key: 'channel' | 'region') {
   load({ [key]: selected })
 }
 function expire() {
+  incoming.value = undefined
   section.value = 'sales'
   info.value = data.value = undefined
   lastQuestion.value = question.value = ''
@@ -184,7 +196,16 @@ function expire() {
 }
 window.addEventListener('analytics-expired', expire)
 onBeforeUnmount(() => window.removeEventListener('analytics-expired', expire))
-load()
+async function init() {
+  try {
+    info.value = await catalog(true)
+    if (info.value.studies) navigate('studio')
+    else await load()
+  } catch {
+    await load()
+  }
+}
+init()
 </script>
 
 <template>
@@ -212,7 +233,7 @@ load()
     >
       <div><b>DataAgent</b><span>分析工作台</span></div>
       <template v-for="(name, key) in sections" :key="key">
-        <span class="nav-heading" v-if="key === 'sales'">业务分析</span>
+        <span class="nav-heading" v-if="key === 'studio'">业务分析</span>
         <span
           class="nav-heading"
           v-if="key === 'sources' && (visible.sources || visible.datasets || visible.metrics)"
@@ -221,6 +242,7 @@ load()
         <span class="nav-heading" v-if="key === 'access' && (visible.access || visible.operations)">管理</span>
         <button v-if="visible[key]" :aria-current="section === key ? 'page' : undefined" @click="navigate(key)">
           <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6">
+            <path v-if="key === 'studio'" d="M3 16l6-7 4 4 7-9M14 4h6v6M3 21h18" />
             <path v-if="key === 'sales'" d="M4 4v16h16M8 16v-5m5 5V5m5 11V8" />
             <path v-if="key === 'datasets'" d="M3 4h18v16H3zM3 9h18M3 14h18M10 9v11" />
             <g v-if="key === 'sources'">
@@ -238,13 +260,21 @@ load()
         </button>
       </template>
     </nav>
-    <Operations v-if="section === 'operations' && info?.operations" />
+    <Studio
+      v-if="section === 'studio' && info?.studies"
+      :info="info"
+      :initial="incoming"
+      @ask="navigate('dialog')"
+    />
+    <Operations v-else-if="section === 'operations' && info?.operations" />
     <Reports v-else-if="section === 'reports' && info?.reports" />
     <Spaces v-else-if="section === 'spaces' && info?.spaces" @open="showBoard" />
     <Boards :initial="boardId" v-else-if="section === 'boards' && info?.boards" :catalog="info" />
-    <Dialog v-else-if="section === 'dialog' && info?.dialog" />
+    <Dialog :studies="!!info?.studies" @study="study" v-else-if="section === 'dialog' && info?.dialog" />
     <Metrics
       :dataset="sourceDataset"
+      :studies="!!info?.studies"
+      @study="study"
       :jobs="!!info?.jobs"
       v-else-if="section === 'metrics' && info?.metricsCenter"
     />

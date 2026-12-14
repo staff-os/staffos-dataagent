@@ -64,7 +64,10 @@ class Explorer {
 		return new Interval(q.start().minusDays(ChronoUnit.DAYS.between(q.start(), q.end())), q.start());
 	}
 
-	Result run(Actor actor, Query q) {
+	record Checked(Release metric, Datasets.Definition definition, Map<String, Release> tree, Interval prior) {
+	}
+
+	Checked validate(Actor actor, Query q) {
 		actor.require("explore:run");
 		if (!actor.scope().canQuery()) throw SalesScope.denied();
 		var metric = semantics.active(actor, q.metric());
@@ -86,6 +89,17 @@ class Explorer {
 		}
 		var prior = previous(q);
 		if (prior != null && !prior.start().isBefore(prior.end())) throw SalesPlan.invalid();
+		return new Checked(metric, definition, tree, prior);
+	}
+
+	Result run(Actor actor, Query q) {
+		var checked = validate(actor, q);
+		var metric = checked.metric();
+		var spec = metric.spec();
+		var definition = checked.definition();
+		var tree = checked.tree();
+		var prior = checked.prior();
+		var scope = actor.scope();
 		boolean ledger = "ledger".equals(datasets.source(actor.tenant(), definition.source()).binding());
 		var snapshot = ledger ? sales.snapshot(scope) : null;
 		if (ledger && q.time() != null && (!"posted_day".equals(q.time()) || q.start().isBefore(snapshot.previousStart())
