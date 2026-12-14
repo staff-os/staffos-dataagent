@@ -1,4 +1,3 @@
-
 package io.staffos.dataagent;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -30,7 +29,7 @@ class ContractTest {
 			manifest = new Yaml().load(input);
 		}
 		var endpoints = new HashSet<String>();
-		for (var type : List.of(SalesController.class, DataController.class))
+		for (var type : List.of(SalesController.class, DataController.class, MetricController.class))
 			for (var method : type.getDeclaredMethods()) {
 				var get = method.getAnnotation(GetMapping.class);
 				var post = method.getAnnotation(PostMapping.class);
@@ -44,8 +43,12 @@ class ContractTest {
 				assertThat(entries.put(key, permission.get("code"))).isNull();
 			}
 		}
+		assertThat(entries.entrySet()).contains(Map.entry("GET /metrics", "analytics:metric:read"),
+			Map.entry("POST /metrics/edit", "analytics:metric:edit"),
+			Map.entry("POST /metrics/review", "analytics:metric:publish"),
+			Map.entry("POST /explore", "analytics:explore:run"));
 		assertThat(entries.keySet()).isEqualTo(endpoints);
-		assertThat(entries).isEqualTo(Map.of("GET /catalog", "analytics:catalog:read", "POST /queries", "analytics:query:run", "POST /questions",
+		assertThat(entries).containsAllEntriesOf(Map.of("GET /catalog", "analytics:catalog:read", "POST /queries", "analytics:query:run", "POST /questions",
 			"analytics:chat:ask", "POST /dashboards/sales/render", "analytics:dashboard:render", "GET /data", "analytics:data:read", "POST /data/manage",
 			"analytics:data:manage", "POST /data/access", "analytics:access:manage", "POST /data/preview", "analytics:data:preview"));
 	}

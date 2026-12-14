@@ -88,7 +88,7 @@ class Datasets {
 		return list;
 	}
 
-	private static boolean allColumns(Actor actor) {
+	static boolean allColumns(Actor actor) {
 		var scope = actor.scope();
 		return scope.metrics().containsAll(List.of(SalesPlan.Metric.values())) && scope.dimensions().containsAll(List.of(SalesPlan.Dimension.values()));
 	}

@@ -1,0 +1,62 @@
+package io.staffos.dataagent;
+
+import java.util.function.Function;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.http.ResponseEntity;
+import org.springframework.dao.DataAccessException;
+import org.springframework.web.bind.annotation.*;
+import io.staffos.dataagent.StaffAccess.Actor;
+
+@RestController
+class MetricController {
+	private final Semantics semantics;
+	private final StaffAccess access;
+	private final Metadata meta;
+	private final Explorer explorer;
+
+	MetricController(Semantics semantics, StaffAccess access, Metadata meta, Explorer explorer) {
+		this.semantics = semantics;
+		this.access = access;
+		this.meta = meta;
+		this.explorer = explorer;
+	}
+
+	@ModelAttribute
+	void cache(HttpServletResponse response) {
+		response.setHeader("Cache-Control", "no-store");
+	}
+
+	@GetMapping("/metrics")
+	Semantics.Library list(HttpServletRequest request) {
+		return access.checked(request, semantics::library);
+	}
+
+	@PostMapping("/metrics/edit")
+	Object edit(@RequestBody Semantics.Edit edit, HttpServletRequest request) {
+		return write(request, actor -> semantics.edit(actor, edit));
+	}
+
+	@PostMapping("/metrics/review")
+	Object review(@RequestBody Semantics.Review review, HttpServletRequest request) {
+		return write(request, actor -> semantics.review(actor, review));
+	}
+
+	private Object write(HttpServletRequest request, Function<Actor, Object> action) {
+		return meta.atomic(() -> access.checked(request, actor -> {
+			actor.require("data:read");
+			actor.require("metric:read");
+			return action.apply(actor);
+		}));
+	}
+
+	@PostMapping("/explore")
+	Explorer.Result run(@RequestBody Explorer.Query query, HttpServletRequest request) {
+		return access.checked(request, actor -> explorer.run(actor, query));
+	}
+
+	@ExceptionHandler(DataAccessException.class)
+	ResponseEntity<Void> unavailable() {
+		return ResponseEntity.status(503).build();
+	}
+}

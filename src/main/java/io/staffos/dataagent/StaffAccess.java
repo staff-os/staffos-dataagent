@@ -67,7 +67,7 @@ class StaffAccess {
 	}
 
 	Actor actor(HttpServletRequest request) {
-		if (config.demo()) return new Actor(SalesScope.demo(demoRegions), null, Set.of("analytics:data:read", "analytics:data:manage", "analytics:data:preview", "analytics:access:manage"), List.of(), true);
+		if (config.demo()) return new Actor(SalesScope.demo(demoRegions), null, Set.of("analytics:data:read", "analytics:data:manage", "analytics:data:preview", "analytics:access:manage", "analytics:metric:read", "analytics:metric:edit", "analytics:metric:publish", "analytics:explore:run"), List.of(), true);
 		if ("POST".equals(request.getMethod())
 			&& (!config.origin().toString().equals(request.getHeader("Origin")) || !"1".equals(request.getHeader("X-Analytics-Request"))))
 			throw SalesScope.denied();
@@ -124,6 +124,13 @@ class StaffAccess {
 	boolean bootstrap(long tenant, long user) {
 		return !config.demo() && Arrays.stream(mapper.readValue(config.policy().toFile(), Grant[].class))
 			.anyMatch(g -> g.tenantId() == tenant && g.userId() == user);
+	}
+
+	<T> T checked(HttpServletRequest request, java.util.function.Function<Actor, T> action) {
+		var actor = actor(request);
+		var result = action.apply(actor);
+		if (!actor.equals(actor(request))) throw SalesScope.denied();
+		return result;
 	}
 
 	void confirm(HttpServletRequest request, SalesScope previous) {

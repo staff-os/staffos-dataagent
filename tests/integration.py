@@ -113,7 +113,30 @@ def verify_center(call):
     call("data/preview", dict(selection, sql="invalid"), "member", 400)
     rows = call("data/preview", selection, "member")["rows"]
     assert 0 < len(rows) <= 20 and all(r["region"] == "华东" and r["channel"] == "线上" for r in rows)
+    lib = call("metrics", sid="manager")
+    assert len(lib["current"]) == 10
+    call("metrics", sid="analyst", expected=403)
+    call("explore", dict(metric="NET@2", groups=["region"], filters={}), "member", 403)
+    spec = dict(name="订单平均值", aliases=["订单均额"], meaning="已授权订单金额均值", unit="分", dataset=ident,
+                version=1, op="AVG", field="cents")
+    draft = call("metrics/edit", dict(action="submit",revision=0,spec=spec), "manager")
+    review = dict(id=draft["id"], revision=1, approve=True, evidence="对账无误")
+    call("metrics/review", review, "manager", 403)
+    call("metrics/review", review, "reviewer")
+    q = dict(metric=draft["id"]+"@1", time="posted_day", start="2026-12-07", end="2026-12-14",
+             groups=["region","channel"], filters={}, compare="YEAR")
+    report = call("explore", q, "member")
+    assert report["total"]["value"] == 15000000 and report["total"]["prior"] == 10000000 and report["total"]["growth"] == 50, report
+    assert report["rows"][0]["labels"] == ["华东","线上"]
+    call("explore", dict(q, sql="invalid"), "member", 400)
+    call("explore", dict(q, filters={"channel":"线下"}), "member", 403)
+    from datetime import date, timedelta
+    end = date.fromisoformat(lib["end"])
+    weekly = dict(q, metric="NET@2", compare="PREVIOUS", end=lib["end"], start=str(end-timedelta(days=7)))
+    result = call("explore", weekly, "manager")
+    assert result["total"]["value"] == 80000000 and result["total"]["growth"] == -20
     manage("publish", id=ident, revision=2, dataset=definition)
+    call("explore", q, "member", 403)
     call("data/preview", selection, "member", 403)
     call("data/preview", selection, "manager", 409)
     call("data/access", dict(revision=0, policy=dict(grant, subject="USER", member=104, enabled=False)), "manager")
@@ -133,7 +156,7 @@ def integration(directory):
     Path(directory, "meta.env").write_text(
         f"POSTGRES_PASSWORD={secrets.token_hex(20)}\nMETADATA_PASSWORD={metadata_password}\n", encoding="utf8")
     policy = json.loads(Path("deploy/policy.example.json").read_text(encoding="utf8"))
-    policy.append(dict(policy[0], userId=103, deniedRegions=[]))
+    policy.extend(dict(policy[0], userId=uid, deniedRegions=[]) for uid in [103,105])
     Path(directory, "connections.json").write_text(json.dumps([dict(
         tenant=1, key="orders", engine="POSTGRESQL", schema="public", views=["orders_v"],
         url="jdbc:postgresql://warehouse:5432/postgres", username="reader", password=password)]), encoding="utf8")
@@ -181,7 +204,8 @@ DATAAGENT_POLICY_FILE=./{root}/policy.json
         CREATE VIEW sales_event_v AS SELECT e.tenant_id, s.batch_id,
             b.monday + (e.posted_day - DATE '2026-12-14') AS posted_day, region, channel, kind, cents AS amount_cents, state
             FROM sales_event e CROSS JOIN batches b CROSS JOIN (VALUES ('pg-test'),('other')) AS s(batch_id);
-        CREATE VIEW orders_v AS SELECT tenant_id,region,channel,cents,posted_day FROM sales_event;
+        CREATE VIEW orders_v AS SELECT tenant_id,region,channel,cents,posted_day FROM sales_event WHERE state='SUCCESS'
+            UNION ALL SELECT 1,'华东','线上',10000000,DATE '2025-12-09';
         GRANT SELECT ON sales_batch_v,sales_event_v,orders_v TO reader;
         """)
         compose("up", "-d", "--build", "--wait")

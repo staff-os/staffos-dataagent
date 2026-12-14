@@ -1,0 +1,199 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import { api, ApiError } from './sales'
+import type { Asset, Directory } from './data'
+import { combined, key, ops, shift, type Library, type Draft, type Release, type Result, type Spec, type Query } from './metrics'
+import MetricResult from './MetricResult.vue'
+
+const library = ref<Library>()
+const directory = ref<Directory>()
+const busy = ref(false)
+const error = ref('')
+const notice = ref('')
+const filter = ref('')
+const editor = ref<Spec>()
+const original = ref<Asset<Draft>>()
+const aliases = ref('')
+const note = ref('')
+const selected = ref<Release>()
+const group = ref('')
+const second = ref('')
+const where = ref('')
+const condition = ref('')
+const time = ref('')
+const start = ref('')
+const end = ref('')
+const compare = ref('NONE')
+const result = ref<Result>()
+const datasets = computed(() => directory.value?.datasets.filter(a=>a.body.published) ?? [])
+const fields = (id?:string) => datasets.value.find(a=>a.id===id)?.body.published?.fields ?? []
+const available = computed(() => fields(editor.value?.dataset))
+const groups = computed(() => fields(selected.value?.spec.dataset).filter(f=>['DIMENSION','TIME'].includes(f.role)))
+const current = computed(() => (library.value?.current ?? []).filter(r=>[r.spec.name,r.spec.meaning,...r.spec.aliases].join(' ').includes(filter.value.trim())))
+const choices = computed(() => library.value?.current.filter(r=>r.spec.dataset===editor.value?.dataset && r.code!==original.value?.id))
+const history = computed(() => library.value?.history.filter(r=>r.code===original.value?.id))
+const dependency = (k:string|null) => [...(library.value?.current ?? []),...(library.value?.history ?? [])].find(r=>key(r)===k)?.spec.name ?? k
+function formula(s:Spec) {
+  return combined(s.op) ? dependency(s.left)+' '+ops[s.op]+' '+dependency(s.right) :
+    ops[s.op]+'（'+s.field+'）'+(s.filter?' · '+s.filter+' = '+s.equalsValue:'')
+}
+function clear() {
+  editor.value = undefined; original.value = undefined; note.value = ''; error.value = notice.value = ''
+}
+async function perform(job:()=>Promise<void>) {
+  if (busy.value) return
+  busy.value=true; error.value=notice.value=''
+  try { await job() }
+  catch(e) {
+    const code=e instanceof ApiError ? e.status : 0
+    if (code===401) { clear(); selected.value=undefined; directory.value=library.value=undefined }
+    error.value = code===409 ? '请核对名称、发布版本和可用数据日期。销售库仅覆盖最近两个完整周。' :
+      code===400 ? '请检查口径、依赖、时间区间和分组。单次查询最多 500 组。' :
+      code===403 ? '无操作权限，指标提交人不能审核本人提交的版本。' : e instanceof ApiError ? e.message : '请求失败'
+  } finally { busy.value=false }
+}
+async function load() {
+  const [lib,dir] = await Promise.all([api<Library>('metrics'),api<Directory>('data')])
+  library.value=lib; directory.value=dir
+}
+function edit(a?:Asset<Draft>) {
+  clear()
+  original.value=a
+  const first=datasets.value[0]
+  editor.value=a ? JSON.parse(JSON.stringify(a.body.draft)) : {
+    name:'', meaning:'', unit:'分', aliases:[], dataset:first.id, version:first.body.version, op:'SUM',
+    field:fields(first.id).find(f=>f.role==='MEASURE')?.key ?? null, filter:null, equalsValue:null, left:null, right:null,
+  }
+  aliases.value=editor.value!.aliases.join('，')
+}
+function save(action:string, restore?:number) {
+  perform(async()=>{
+    const s=editor.value!
+    const id=original.value?.id, revision=original.value?.revision ?? 0
+    if (action==='approve'||action==='reject') {
+      await api('metrics/review',{ id,revision,approve:action==='approve',evidence:note.value.trim() })
+    } else {
+      const spec={...s, aliases:aliases.value.split(/[,，]/).map(v=>v.trim()).filter(Boolean),
+        version:datasets.value.find(d=>d.id===s.dataset)?.body.version,
+        ...(combined(s.op)?{field:null,filter:null,equalsValue:null}:{left:null,right:null,equalsValue:s.filter?s.equalsValue:null})}
+      await api('metrics/edit',{id,revision,action,spec,restore})
+    }
+    clear(); await load(); notice.value='已保存，当前生效版本以发布列表为准。'
+  })
+}
+function analyze(r:Release) {
+  clear(); selected.value=r; result.value=undefined
+  group.value=groups.value.find(f=>f.key==='region')?.key ?? groups.value[0]?.key ?? ''
+  where.value=second.value=condition.value=''
+  time.value=groups.value.find(f=>f.role==='TIME')?.key ?? ''
+  end.value=library.value!.end; start.value=shift(end.value,-7)
+  compare.value=time.value?'PREVIOUS':'NONE'
+  run()
+}
+function run() {
+  perform(async()=>{
+    result.value=undefined
+    const q:Query={ metric:key(selected.value!),groups:[group.value,second.value].filter(Boolean),
+      filters:where.value?{[where.value]:condition.value.trim()}:{}, time:time.value||null,
+      start:time.value?start.value:null,end:time.value?end.value:null,compare:time.value?compare.value:'NONE' }
+    result.value=await api<Result>('explore',q)
+  })
+}
+perform(load)
+</script>
+
+<template>
+  <main class="center wrap" :aria-busy="busy">
+    <div class="head">
+      <div><h1>{{ selected?.spec.name ?? '指标中心' }}</h1>
+        <p>{{ selected?.spec.meaning ?? '查询已发布指标，按业务名称、同义词或口径搜索。' }}</p></div>
+      <div class="controls">
+        <button v-if="selected" :disabled="busy" @click="clear();selected=undefined">返回指标列表</button>
+        <template v-else><input type="search" placeholder="搜索指标或术语" v-model="filter">
+          <button v-if="library?.edit && datasets.length" class="primary" @click="edit()">新建指标</button></template>
+      </div>
+    </div>
+    <p v-if="error && !editor" role="alert">{{error}}</p>
+    <p v-if="notice" role="status">{{notice}}</p>
+    <p v-if="busy">正在加载…</p>
+    <template v-if="selected">
+      <fieldset class="sheet params" :disabled="busy" @change="result=undefined">
+        <label>分组<select v-model="group"><option value="">仅合计</option><option v-for="f in groups" :key="f.key" :value="f.key">{{f.name}}</option></select></label>
+        <label>第二维度<select v-model="second"><option value="">无</option><option v-for="f in groups" :key="f.key" :value="f.key" :disabled="f.key===group">{{f.name}}</option></select></label>
+        <label>筛选字段<select v-model="where"><option value="">不限</option><option v-for="f in groups.filter(g=>g.role==='DIMENSION')" :key="f.key" :value="f.key">{{f.name}}</option></select></label>
+        <label v-if="where">等于<input v-model="condition"></label>
+        <label>时间字段<select v-model="time"><option value="">不限定</option><option v-for="f in groups.filter(g=>g.role==='TIME')" :key="f.key" :value="f.key">{{f.name}}</option></select></label>
+        <template v-if="time">
+          <label>起始日<input v-model="start" type="date"></label><label>结束日（不含）<input v-model="end" type="date"></label>
+          <label>对比<select v-model="compare"><option value="NONE">无</option><option value="PREVIOUS">环比 · 前等长区间</option><option value="YEAR">同比 · 去年同期</option></select></label>
+        </template>
+        <button class="primary" @click="run">查询</button>
+      </fieldset>
+      <MetricResult v-if="result" :result="result"/>
+    </template>
+    <template v-else-if="library">
+      <div class="sheet table">
+        <table><thead><tr><th>指标与同义词</th><th>口径</th><th>单位</th><th>版本</th><th>操作</th></tr></thead>
+          <tbody><tr v-for="r in current" :key="key(r)">
+            <td><b>{{r.spec.name}}</b><p>{{r.spec.aliases.join('、')}}</p></td>
+            <td>{{r.spec.meaning}}<p>{{formula(r.spec)}}</p></td><td>{{r.spec.unit}}</td><td>v{{r.version}}</td>
+            <td><button v-if="library.explore" :disabled="busy" @click="analyze(r)">分析</button></td>
+          </tr></tbody>
+        </table>
+        <p v-if="!current.length" class="empty">没有匹配的已授权指标</p>
+      </div>
+      <section v-if="library.drafts.length" class="sheet table drafts">
+        <table><thead><tr><th>自定义指标</th><th>提交人</th><th>状态</th><th>复核意见</th><th>操作</th></tr></thead>
+          <tbody><tr v-for="a in library.drafts" :key="a.id">
+            <td>{{a.body.draft.name}}</td><td>{{a.body.author}}</td><td>{{a.body.pending?'待复核':a.body.active?'已发布 v'+a.body.active.version+' · 可修订':'草稿'}}</td>
+            <td>{{a.body.note}}</td><td><button @click="edit(a)">{{a.body.pending?'复核':'版本与编辑'}}</button></td>
+          </tr></tbody>
+        </table>
+      </section>
+      <div class="shade" v-if="editor">
+        <form class="editor" role="dialog" aria-label="指标定义" @submit.prevent>
+          <div class="line"><h2>指标定义</h2><button :disabled="busy" @click="clear">关闭</button></div>
+          <p v-if="error" role="alert">{{error}}</p>
+          <fieldset :disabled="busy || original?.body.pending || !library.edit">
+            <label>名称<input v-model.trim="editor.name" maxlength="64"></label>
+            <label>同义词<input v-model="aliases" placeholder="用逗号分隔"></label>
+            <label>业务口径<input v-model.trim="editor.meaning" maxlength="500"></label>
+            <label>单位<input v-model.trim="editor.unit"></label>
+            <label>数据集<select v-model="editor.dataset" @change="editor.field=editor.filter=editor.left=editor.right=null">
+              <option v-for="d in datasets" :key="d.id" :value="d.id">{{d.body.published?.name}} v{{d.body.version}}</option>
+            </select></label>
+            <label>运算<select v-model="editor.op"><option v-for="(v,k) in ops" :key="k" :value="k">{{v}}</option></select></label>
+            <template v-if="combined(editor.op)">
+              <label v-for="part in (['left','right'] as const)" :key="part">{{part==='left'?'左指标':'右指标'}}
+                <select v-model="editor[part]"><option v-for="r in choices" :key="key(r)" :value="key(r)">{{r.spec.name}} v{{r.version}}</option></select></label>
+            </template>
+            <template v-else>
+              <label>计算字段<select v-model="editor.field"><option v-for="f in available.filter(x=>x.role==='MEASURE'||['COUNT','DISTINCT'].includes(editor!.op))" :key="f.key" :value="f.key">{{f.name}}</option></select></label>
+              <label>限定条件<select v-model="editor.filter"><option :value="null">全部</option><option v-for="f in available.filter(x=>x.role==='DIMENSION')" :key="f.key" :value="f.key">{{f.name}}</option></select></label>
+              <label v-if="editor.filter">等于<input v-model.trim="editor.equalsValue"></label>
+            </template>
+            <div v-if="library.edit && !original?.body.pending" class="actions">
+              <button @click="save('save')">保存草稿</button><button class="primary" @click="save('submit')">提交复核</button>
+            </div>
+          </fieldset>
+          <fieldset v-if="original?.body.pending && library.review" :disabled="busy">
+            <label>复核依据<input v-model.trim="note" placeholder="填写对账依据或退回原因"></label>
+            <div class="actions"><button @click="save('reject')">退回</button><button class="primary" @click="save('approve')">批准发布</button></div>
+          </fieldset>
+          <div class="line" v-for="r in history" :key="key(r)">
+            <p>v{{r.version}} · {{formula(r.spec)}} · 复核人 {{r.reviewer}} · {{r.evidence}}</p>
+            <button v-if="library.edit && !original?.body.pending" :disabled="busy" @click="save('restore',r.version)">申请恢复</button>
+          </div>
+        </form>
+      </div>
+    </template>
+  </main>
+</template>
+
+<style scoped>
+.params { display:flex; flex-wrap:wrap; gap:14px; padding:18px; margin:0 0 20px; align-items:flex-end; }
+.params label { display:grid; gap:6px; font-size:13px; }
+.params input,.params select { height:38px; min-width:110px; }
+.drafts { margin-top:24px; }
+.sheet td p { font-size:12px; margin-top:4px; opacity:.7; }
+</style>
