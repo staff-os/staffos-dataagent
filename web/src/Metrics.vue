@@ -1,10 +1,34 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, onBeforeUnmount } from 'vue'
 import { api, ApiError } from './sales'
 import type { Asset, Directory } from './data'
 import { combined, key, ops, shift, type Library, type Draft, type Release, type Result, type Spec, type Query } from './metrics'
 import MetricResult from './MetricResult.vue'
 
+defineProps<{jobs:boolean}>()
+interface Job {id:string;state:string;elapsedMs:number;cancellable:boolean;result:Result|null}
+const job=ref<Job>()
+const jobStates:Record<string,string>={QUEUED:'排队中',RUNNING:'执行中',DONE:'已完成',FAILED:'执行失败',CANCELLED:'已取消',DENIED:'权限或条件不符合要求',EXPIRED:'已过期',INTERRUPTED:'服务重启，请重试'}
+let active=true
+onBeforeUnmount(()=>{active=false})
+async function background(plan:Query) {
+  const id=await api<{id:string}>('jobs',plan)
+  while(active){
+    const state=await api<Job>('jobs/status',id)
+    if(!active)return
+    job.value=state
+    if(!['RUNNING','QUEUED'].includes(state.state)) {
+      result.value=state.result??undefined
+      return
+    }
+    await new Promise(resolve=>setTimeout(resolve,650))
+  }
+}
+async function cancel() {
+  if(!job.value?.cancellable)return
+  try {job.value=await api<Job>('jobs/cancel',{id:job.value.id})}
+  catch {error.value='取消失败，请检查当前任务状态。'}
+}
 const library = ref<Library>()
 const directory = ref<Directory>()
 const busy = ref(false)
@@ -34,8 +58,10 @@ const choices = computed(() => library.value?.current.filter(r=>r.spec.dataset==
 const history = computed(() => library.value?.history.filter(r=>r.code===original.value?.id))
 const dependency = (k:string|null) => [...(library.value?.current ?? []),...(library.value?.history ?? [])].find(r=>key(r)===k)?.spec.name ?? k
 function formula(s:Spec) {
+  const label=(key:string|null)=>fields(s.dataset).find(f=>f.key===key)?.name??key
+  const kind:Record<string,string>={PAY:'收款',REFUND:'退款'}
   return combined(s.op) ? dependency(s.left)+' '+ops[s.op]+' '+dependency(s.right) :
-    ops[s.op]+'（'+s.field+'）'+(s.filter?' · '+s.filter+' = '+s.equalsValue:'')
+    ops[s.op]+'（'+label(s.field)+'）'+(s.filter?' · '+label(s.filter)+' = '+(kind[s.equalsValue??'']??s.equalsValue):'')
 }
 function clear() {
   editor.value = undefined; original.value = undefined; note.value = ''; error.value = notice.value = ''
@@ -90,13 +116,15 @@ function analyze(r:Release) {
   compare.value=time.value?'PREVIOUS':'NONE'
   run()
 }
-function run() {
+function run(queued=false) {
+  job.value=undefined
   perform(async()=>{
     result.value=undefined
     const q:Query={ metric:key(selected.value!),groups:[group.value,second.value].filter(Boolean),
       filters:where.value?{[where.value]:condition.value.trim()}:{}, time:time.value||null,
       start:time.value?start.value:null,end:time.value?end.value:null,compare:time.value?compare.value:'NONE' }
-    result.value=await api<Result>('explore',q)
+    if(queued) await background(q)
+    else result.value=await api<Result>('explore',q)
   })
 }
 perform(load)
@@ -127,12 +155,16 @@ perform(load)
           <label>起始日<input v-model="start" type="date"></label><label>结束日（不含）<input v-model="end" type="date"></label>
           <label>对比<select v-model="compare"><option value="NONE">无</option><option value="PREVIOUS">环比 · 前等长区间</option><option value="YEAR">同比 · 去年同期</option></select></label>
         </template>
-        <button class="primary" @click="run">查询</button>
+        <button class="primary" @click="run()">查询</button>
+        <button v-if="jobs" @click="run(true)">后台查询</button>
       </fieldset>
+      <p role="status" v-if="job">任务{{jobStates[job.state]??job.state}} · {{job.elapsedMs}} ms
+        <button v-if="job.cancellable" @click="cancel">取消任务</button>
+      </p>
       <MetricResult v-if="result" :result="result"/>
     </template>
     <template v-else-if="library">
-      <div class="sheet table">
+      <div class="sheet table glossary">
         <table><thead><tr><th>指标与同义词</th><th>口径</th><th>单位</th><th>版本</th><th>操作</th></tr></thead>
           <tbody><tr v-for="r in current" :key="key(r)">
             <td><b>{{r.spec.name}}</b><p>{{r.spec.aliases.join('、')}}</p></td>
@@ -194,6 +226,9 @@ perform(load)
 .params { display:flex; flex-wrap:wrap; gap:14px; padding:18px; margin:0 0 20px; align-items:flex-end; }
 .params label { display:grid; gap:6px; font-size:13px; }
 .params input,.params select { height:38px; min-width:110px; }
+.glossary :is(th,td):last-child { position:sticky;right:0;background:#fff;box-shadow:-1px 0 #e5e8e3; }
+.dark .glossary :is(th,td):last-child {background:#202822}
+.glossary td:last-child button {margin:0}
 .drafts { margin-top:24px; }
 .sheet td p { font-size:12px; margin-top:4px; opacity:.7; }
 </style>

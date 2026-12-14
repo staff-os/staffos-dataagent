@@ -46,7 +46,12 @@ class Explorer {
 	private final Semantics semantics;
 	private final SalesService sales;
 
-	Explorer(Datasets datasets, Semantics semantics, SalesService sales) {
+	@org.springframework.beans.factory.annotation.Value("${dataagent.rollup:false}")
+	private boolean rollup;
+	private final ResultCache cache;
+
+	Explorer(Datasets datasets, Semantics semantics, SalesService sales, ResultCache cache) {
+		this.cache = cache;
 		this.datasets = datasets;
 		this.semantics = semantics;
 		this.sales = sales;
@@ -85,42 +90,53 @@ class Explorer {
 		var snapshot = ledger ? sales.snapshot(scope) : null;
 		if (ledger && q.time() != null && (!"posted_day".equals(q.time()) || q.start().isBefore(snapshot.previousStart())
 			|| q.end().isAfter(snapshot.endExclusive()) || prior != null && prior.start().isBefore(snapshot.previousStart()))) throw Metadata.conflict();
-		var buckets = datasets.use(actor.tenant(), definition, table -> {
-			var args = new HashMap<String, Object>();
-			args.put("tenant", actor.tenant());
-			args.put("regions", scope.regions());
-			args.put("channels", scope.channels());
-			String where = " WHERE tenant_id=:tenant AND region IN (:regions) AND channel IN (:channels)";
-			if (ledger) {
-				args.put("batch", snapshot.batch());
-				args.put("fromDay", snapshot.previousStart());
-				args.put("untilDay", snapshot.endExclusive());
-				where += " AND batch_id=:batch AND state='SUCCESS' AND kind IN ('PAY','REFUND') AND posted_day>=:fromDay AND posted_day<:untilDay";
-			}
-			for (var filter : q.filters().entrySet()) {
-				String key = "filter" + args.size();
-				args.put(key, filter.getValue());
-				where += " AND " + table.quote(filter.getKey()) + "=:" + key;
-			}
-			return execute(table, q, prior, tree, where, args);
+		var cached = cache.lookup(new ResultCache.Key(actor, q, metric, definition, snapshot), () -> {
+			var buckets = datasets.use(actor.tenant(), definition, table -> {
+				var args = new HashMap<String, Object>();
+				args.put("tenant", actor.tenant());
+				args.put("regions", scope.regions());
+				args.put("channels", scope.channels());
+				String where = " WHERE tenant_id=:tenant AND region IN (:regions) AND channel IN (:channels)";
+				if (ledger) {
+					args.put("batch", snapshot.batch());
+					args.put("fromDay", snapshot.previousStart());
+					args.put("untilDay", snapshot.endExclusive());
+					where += " AND batch_id=:batch AND state='SUCCESS' AND kind IN ('PAY','REFUND') AND posted_day>=:fromDay AND posted_day<:untilDay";
+				}
+				for (var filter : q.filters().entrySet()) {
+					String key = "filter" + args.size();
+					args.put(key, filter.getValue());
+					where += " AND " + table.quote(filter.getKey()) + "=:" + key;
+				}
+				boolean summarized = rollup && ledger && Semantics.SALES.contains(metric);
+				return execute(table, q, prior, tree, where, args, summarized);
+			});
+			return result(q, metric, definition.name(), ledger ? snapshot.batch() : null, prior, buckets);
 		});
 		if (ledger && !snapshot.equals(sales.snapshot(scope))) throw Metadata.conflict();
 		datasets.published(actor, spec.dataset(), spec.version());
-		return result(q, metric, definition.name(), ledger ? snapshot.batch() : null, prior, buckets);
+		return cached;
 	}
 
-	private static List<Bucket> execute(Table table, Query q, Interval prior, Map<String, Release> tree, String where, Map<String, Object> args) {
+	private static List<Bucket> execute(Table table, Query q, Interval prior, Map<String, Release> tree, String where, Map<String, Object> args, boolean summarized) {
 		var formulas = new ArrayList<String>();
 		for (var r : tree.values()) {
 			var s = r.spec();
 			if (s.op().composite()) continue;
-			String column = table.quote(s.field());
+			String column = summarized ? switch (s.op()) {
+				case COUNT -> "event_count";
+				case MIN -> "min_cents";
+				case MAX -> "max_cents";
+				case SUM -> "total_cents";
+				default -> throw SalesPlan.invalid();
+			} : table.quote(s.field());
 			if (s.filter() != null) {
 				String key = "cond" + formulas.size();
 				args.put(key, s.equalsValue());
 				column = "CASE WHEN " + table.quote(s.filter()) + "=:" + key + " THEN " + column + " END";
 			}
 			String agg = s.op() == Op.DISTINCT ? "COUNT(DISTINCT " + column + ")" : s.op().name() + "(" + column + ")";
+			if (summarized && s.op() == Op.COUNT) agg = "COALESCE(SUM(" + column + "),0)";
 			if (s.op() == Op.SUM && s.filter() != null) agg = "COALESCE(" + agg + ",0)";
 			formulas.add(agg + " AS v" + formulas.size());
 		}
@@ -136,12 +152,12 @@ class Explorer {
 				String day = table.quote(q.time());
 				condition += " AND " + day + ">=:start" + p + " AND " + day + "<:end" + p;
 			}
-			String from = " FROM " + table.name() + condition;
+			String from = " FROM " + (summarized ? "sales_rollup_v" : table.name()) + condition;
 			String padding = "NULL,".repeat(q.groups().size());
 			statements.add("SELECT " + p + " AS period_no,1 AS is_total," + padding + fields + from + " HAVING COUNT(*)>0");
 			if (!keys.isEmpty()) statements.add("SELECT " + p + ",0," + keys + "," + fields + from + " GROUP BY " + keys);
 		}
-		var rows = table.jdbc().query(String.join(" UNION ALL ", statements) + " LIMIT 1003", args, (rs, index) -> {
+		List<Bucket> rows = QueryControl.fetch(table.jdbc(), String.join(" UNION ALL ", statements) + " LIMIT 1003", args, (rs, index) -> {
 			boolean total = rs.getInt(2) == 1;
 			var labels = new ArrayList<String>();
 			if (!total) for (int i = 0; i < q.groups().size(); i++) labels.add(rs.getString(3 + i));

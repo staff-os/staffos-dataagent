@@ -7,7 +7,7 @@
 1. 继续使用[接入指南](integration.md)中的只读销售分析库。在项目根目录创建权限为 0600 的 `.env.metadata`，分别设置两个独立随机值 `POSTGRES_PASSWORD` 和 `METADATA_PASSWORD`。前者仅供独立 PostgreSQL 初始化，后者用于 bi_metadata 账号。
 2. 按[环境模板](../../deploy/staffos.env.example)把三项 DATAAGENT_META_* 填进 `.env.staffos`。其中 DATAAGENT_META_PASSWORD 与上一步 METADATA_PASSWORD 相同。初次启动由 [metadata.sql](../../deploy/metadata.sql) 初始化 bi schema，以后由 Flyway 升级。编排不暴露元数据库端口。备份时单独保存 metadata 卷或逻辑转储。已有数据库轮换密码需同步修改数据库角色和应用密钥。
 3. 选配外部数据源时将[连接示例](../../deploy/connections.example.json)复制到根目录 `.connections.json`，限制为应用进程只读。在原有 Compose 参数后加 `-f deploy/connections.yaml`。仅管理员在服务器填写租户、连接键、引擎、schema、视图白名单、JDBC 地址与只读凭据。支持 MYSQL 和 POSTGRESQL，后者使用 jdbc:postgresql:// 地址。限制容器出站网络，配置证书校验，账号只允许查询登记的视图。不要把已使用的连接键重新指向其他业务表，改用新键并重新发布、授权。
-4. 编排检查与启动后，先预演再同步 0.3 清单。原角色模板不自动获得数据中心权限。浏览需要 analytics:data:read，明细另需 analytics:data:preview。编辑需 analytics:data:manage，授权需 analytics:access:manage，两项管理操作还要求账号在初始化授权文件中登记。登录、产品、目录、查询或周报许可仍须通过原校验。
+4. 编排检查与启动后，先预演再同步当前构建内的产品清单。原角色模板不自动获得数据中心权限。浏览需要 analytics:data:read，明细另需 analytics:data:preview。编辑需 analytics:data:manage，授权需 analytics:access:manage，两项管理操作还要求账号在初始化授权文件中登记。登录、产品、目录、查询或周报许可仍须通过原校验。
 
 ## 发布与授权
 

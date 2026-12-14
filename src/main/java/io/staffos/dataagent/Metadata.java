@@ -52,6 +52,10 @@ class Metadata {
 		transactions = new TransactionTemplate(new JdbcTransactionManager(db));
 	}
 
+	JdbcTemplate operations() {
+		return jdbc;
+	}
+
 	@PreDestroy
 	void close() {
 		db.close();

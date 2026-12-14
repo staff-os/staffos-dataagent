@@ -38,13 +38,13 @@ class DialogModel {
 		this.mapper = mapper;
 	}
 
-	Intent plan(String question, Intent current, Options options) {
+	Intent plan(SalesScope scope, String question, Intent current, Options options) {
 		if (!model.enabled()) return local(question, current, options);
 		var input = new LinkedHashMap<String, Object>();
 		input.put("question", question);
 		input.put("current", current);
 		input.put("options", options);
-		var response = model.complete(RULES, input);
+		var response = model.complete(scope, RULES, input);
 		if (response.isObject() && response.size() == 1 && response.path("clarify").isBoolean() && response.path("clarify").asBoolean()) return null;
 		if (!response.isObject() || response.size() != 6) throw SalesPlan.invalid();
 		for (var name : List.of("metric","period","compare")) if (!response.path(name).isString()) throw SalesPlan.invalid();

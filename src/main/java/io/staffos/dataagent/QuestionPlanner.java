@@ -29,8 +29,12 @@ class QuestionPlanner {
 	private final ObjectMapper mapper;
 	private final Settings config;
 	private final boolean disableThinking;
+	private final Models models;
+	private final OpsLog audit;
 
-	QuestionPlanner(RemoteJson remote, ObjectMapper mapper, Settings config, @Value("${dataagent.thinking.disabled:false}") boolean disableThinking) {
+	QuestionPlanner(Models models, OpsLog audit, RemoteJson remote, ObjectMapper mapper, Settings config, @Value("${dataagent.thinking.disabled:false}") boolean disableThinking) {
+		this.models = models;
+		this.audit = audit;
 		this.remote = remote;
 		this.mapper = mapper;
 		this.config = config;
@@ -41,10 +45,12 @@ class QuestionPlanner {
 		return config.endpoint() != null;
 	}
 
-	tools.jackson.databind.JsonNode complete(String instructions, Object input) {
+	tools.jackson.databind.JsonNode complete(SalesScope scope, String instructions, Object input) {
+		var selected = models.current(scope.tenantId());
+		if ("strict-v2".equals(selected.prompt())) instructions += "\n仅在明确指定指标或存在可继承条件时解析。严禁扩大地域范围，含糊时必须请求澄清。";
 		var messages = List.of(Map.of("role", "system", "content", instructions), Map.of("role", "user", "content", mapper.writeValueAsString(input)));
 		var body = new HashMap<String, Object>();
-		body.put("model", config.model());
+		body.put("model", selected.name());
 		body.put("messages", messages);
 		body.put("temperature", 0);
 		body.put("max_tokens", 256);
@@ -56,7 +62,18 @@ class QuestionPlanner {
 		var request = HttpRequest.newBuilder(config.endpoint()).timeout(Duration.ofSeconds(12)).header("Content-Type", "application/json")
 			.POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body)));
 		if (config.key() != null && !config.key().isBlank()) request.header("Authorization", "Bearer " + config.key());
-		var choice = remote.send(request.build(), false).path("choices").path(0);
+		long start = System.nanoTime();
+		String operation = selected.name() + "/" + selected.prompt();
+		tools.jackson.databind.JsonNode response;
+		try {
+			response = remote.send(request.build(), false);
+		} catch (RuntimeException e) {
+			audit.append(scope.tenantId(), scope.userId(), "MODEL", operation, "FAILED", start, 0);
+			throw e;
+		}
+		audit.append(scope.tenantId(), scope.userId(), "MODEL", operation, "OK", start,
+			Math.max(0, response.path("usage").path("total_tokens").asLong(0)));
+		var choice = response.path("choices").path(0);
 		var message = choice.path("message").path("content");
 		if ("length".equals(choice.path("finish_reason").asString("")) || !message.isString() || message.asString().isBlank()) {
 			throw new ResponseStatusException(HttpStatus.BAD_GATEWAY);
@@ -77,7 +94,7 @@ class QuestionPlanner {
 		var input = Map.of("question", question, "current", current, "metrics", scope.metrics().stream().map(m -> m.definition).toList(), "dimensions",
 			scope.dimensions(), "regions", scope.visibleRegions(), "channels", scope.visibleChannels());
 		try {
-			var json = complete(INSTRUCTIONS, input);
+			var json = complete(scope, INSTRUCTIONS, input);
 			if (!json.isObject() || json.size() != 4 || !json.path("metric").isString() || !json.path("groupBy").isString()) throw SalesPlan.invalid();
 			for (String key : Set.of("region", "channel")) {
 				if (!json.path(key).isString() && !json.path(key).isNull()) throw SalesPlan.invalid();

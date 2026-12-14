@@ -1,4 +1,5 @@
 """仅用于无外部网络的合成测试，模拟网关会话和模型协议。"""
+
 import http.client
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -7,7 +8,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 USERS = {"unassigned": 102, "manager": 103, "member": 104, "reviewer": 105}
 
 
+USERS.update({"load" + str(i): 201 + i for i in range(20)})
+
+
 class Fixture(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.0"
     revoked = False
 
     def send_body(self, code, body, mime="application/json"):
@@ -27,13 +32,46 @@ class Fixture(BaseHTTPRequestHandler):
         perms = ["entry", "catalog:read", "dashboard:render"]
         if sid != "viewer":
             perms += ["query:run", "chat:ask"]
-        if sid in ("manager", "member", "reviewer"):
-            perms += ["data:read", "data:preview", "access:manage", "data:manage", "metric:read", "metric:edit", "metric:publish", "explore:run", "chat:plan", "chat:history", "run:rate", "board:read", "board:render", "board:edit", "space:read", "space:manage", "space:approve", "work:organize", "report:read", "report:run", "report:export", "report:subscribe"]
+        if sid in ("manager", "member", "reviewer") or sid.startswith("load"):
+            perms += [
+                "data:read",
+                "data:preview",
+                "access:manage",
+                "data:manage",
+                "metric:read",
+                "metric:edit",
+                "metric:publish",
+                "explore:run",
+                "chat:plan",
+                "chat:history",
+                "run:rate",
+                "board:read",
+                "board:render",
+                "board:edit",
+                "space:read",
+                "space:manage",
+                "space:approve",
+                "work:organize",
+                "report:read",
+                "report:run",
+                "report:export",
+                "report:subscribe",
+                "ops:read",
+                "model:manage",
+                "run:submit",
+                "run:read",
+                "run:cancel",
+            ]
         if sid == "missing":
             perms.remove("entry")
         data = {
-            "user": {"userId": USERS.get(sid, 101), "primaryOrgId": 123,
-                     "tenantId": 1, "pwdMustChange": sid == "change", "accountExpireAt": None},
+            "user": {
+                "userId": USERS.get(sid, 101),
+                "primaryOrgId": 123,
+                "tenantId": 1,
+                "pwdMustChange": sid == "change",
+                "accountExpireAt": None,
+            },
             "permissions": ["analytics:" + p for p in perms],
             "products": [] if sid == "hidden" else [{"productKey": "analytics"}],
             "superAdmin": True,
@@ -44,14 +82,18 @@ class Fixture(BaseHTTPRequestHandler):
         assert not self.headers.get("Cookie")
         assert not self.headers.get("X-Platform-User-Id")
         request = json.loads(body)
-        assert request["model"] == "fixture-model"
+        assert request["model"] in ("fixture-model", "fixture-2")
+        if request["model"] == "fixture-2":
+            assert "严禁扩大地域范围" in request["messages"][0]["content"]
         assert request["chat_template_kwargs"] == {"enable_thinking": False}
         prompt = request["messages"][1]["content"]
         context = json.loads(prompt)
         if "options" in context:
             assert not any(w in prompt for w in ("tenantId", "userId", "batch", "amount_cents", "35000000"))
             question = context["question"]
-            plan = context["current"] or dict(metric="净销售额", group="区域", period="WEEK", region=None, channel=None, compare="PREVIOUS")
+            plan = context["current"] or dict(
+                metric="净销售额", group="区域", period="WEEK", region=None, channel=None, compare="PREVIOUS"
+            )
             if question == "只看线上":
                 plan.update(channel="线上", period="KEEP")
             elif question == "不确定":
@@ -90,10 +132,18 @@ class Fixture(BaseHTTPRequestHandler):
         if not web and not api:
             return self.send_error(404)
         upstream = http.client.HTTPConnection("analytics-web" if web else "analytics-api:21120", timeout=25)
-        headers = {k: v for k, v in self.headers.items() if k.lower() in ("content-type", "cookie", "origin", "x-analytics-request")}
-        headers.update({"X-Platform-User-Id": str(USERS.get(sid, 101)),
-                        "X-Platform-Tenant-Id": "2" if sid == "mismatch" else "1",
-                        "X-Platform-Session-Id": sid})
+        headers = {
+            k: v
+            for k, v in self.headers.items()
+            if k.lower() in ("content-type", "cookie", "origin", "x-analytics-request")
+        }
+        headers.update(
+            {
+                "X-Platform-User-Id": str(USERS.get(sid, 101)),
+                "X-Platform-Tenant-Id": "2" if sid == "mismatch" else "1",
+                "X-Platform-Session-Id": sid,
+            }
+        )
         upstream.request(self.command, "/" + self.path.split("/", 3)[3], body, headers)
         response = upstream.getresponse()
         self.send_body(response.status, response.read(), response.getheader("Content-Type", "application/json"))
@@ -102,4 +152,5 @@ class Fixture(BaseHTTPRequestHandler):
     do_GET = do_POST = handle_api
 
 
+ThreadingHTTPServer.request_queue_size = 128
 ThreadingHTTPServer(("0.0.0.0", 8080), Fixture).serve_forever()

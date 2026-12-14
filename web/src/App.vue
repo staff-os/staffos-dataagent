@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, ref, onBeforeUnmount } from 'vue'
 import { ApiError, bridge, catalog, notifyPortal, type Catalog, change, money, query, rate, value, type Analysis, type Plan } from './sales'
+const Operations = defineAsyncComponent(() => import('./Operations.vue'))
 const Reports = defineAsyncComponent(() => import('./Reports.vue'))
 const Spaces = defineAsyncComponent(() => import('./Spaces.vue'))
 const boardId = ref('')
@@ -31,7 +32,15 @@ window.addEventListener('message', portal)
 onBeforeUnmount(() => window.removeEventListener('message', portal))
 notifyPortal('ROUTE_SYNC', { path: '/', title: '销售周报' })
 const section = ref('sales')
-const sections = { sales: '销售周报', reports: '智能报告', spaces: '项目空间', boards: '仪表板', dialog: '智能问数', metrics: '指标中心', datasets: '数据集', sources: '数据源', access: '数据权限' }
+const sections = {
+  sales: '销售周报', dialog: '智能问数', boards: '仪表板', reports: '智能报告', spaces: '项目空间',
+  metrics: '指标中心', datasets: '数据集', sources: '数据源', access: '数据权限', operations: '运行管理',
+}
+const visible = computed(() => ({
+  sales:true, dialog:info.value?.dialog, boards:info.value?.boards, reports:info.value?.reports, spaces:info.value?.spaces,
+  metrics:info.value?.metricsCenter, datasets:info.value?.dataCenter, sources:info.value?.manageData,
+  access:info.value?.manageAccess, operations:info.value?.operations,
+}))
 function navigate(key: keyof typeof sections) {
   boardId.value=''
   section.value = key
@@ -73,7 +82,7 @@ async function load(update: Partial<Plan> = {}, text?: string, action: 'push'|'u
       data.value = undefined
       lastQuestion.value = ''
     }
-    if (!info.value || action === 'reset') info.value = await catalog()
+    if (!info.value?.snapshot || action === 'reset') info.value = await catalog()
     const next = await query(info.value, action === 'reset' ? initial.value : { ...plan.value, ...update }, text)
     if (next.total && info.value.metrics.some(m => next.total?.current[m.code] == null)) throw new ApiError(409)
     if (action === 'reset') history.value = []
@@ -92,6 +101,9 @@ async function load(update: Partial<Plan> = {}, text?: string, action: 'push'|'u
       lastQuestion.value = ''
       question.value = ''
     }
+    if (e instanceof ApiError && [409,503].includes(e.status)) {
+      try { info.value = await catalog(true) } catch { info.value=undefined }
+    }
     error.value = e instanceof Error && !(e instanceof TypeError || e instanceof DOMException)
       ? e.message : '暂时无法连接分析服务，请稍后重试。'
   } finally {
@@ -109,6 +121,15 @@ function filter(event: Event, key: 'channel'|'region') {
   el.value = plan.value[key] ?? ''
   load({ [key]: selected })
 }
+function expire() {
+  section.value = 'sales'
+  info.value = data.value = undefined
+  lastQuestion.value = question.value = ''
+  history.value = []
+  error.value = new ApiError(401).message
+}
+window.addEventListener('analytics-expired',expire)
+onBeforeUnmount(()=>window.removeEventListener('analytics-expired',expire))
 load()
 </script>
 
@@ -121,12 +142,13 @@ load()
     <nav v-if="info?.dataCenter" class="side" aria-label="分析工作台">
       <div><b>DataAgent</b><span>分析工作台</span></div>
       <template v-for="(name,key) in sections" :key="key">
-        <button v-if="key === 'sales' || key === 'datasets' || (key === 'reports' ? info.reports : key === 'spaces' ? info.spaces : key === 'boards' ? info.boards : key === 'dialog' ? info.dialog : key === 'metrics' ? info.metricsCenter : key === 'sources' ? info.manageData : info.manageAccess)"
+        <button v-if="visible[key]"
           :aria-current="section === key ? 'page' : undefined" @click="navigate(key)">
           <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6">
             <path v-if="key === 'sales'" d="M4 4v16h16M8 16v-5m5 5V5m5 11V8"/>
             <path v-if="key === 'datasets'" d="M3 4h18v16H3zM3 9h18M3 14h18M10 9v11"/>
             <g v-if="key === 'sources'"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12a8 3 0 0 0 16 0V6M4 12a8 3 0 0 0 16 0"/></g>
+            <path v-if="key === 'operations'" d="M3 12h4l3-8 4 16 3-8h4M4 20h3M17 4h3"/>
             <path v-if="key === 'reports'" d="M5 3h10l4 4v14H5zM8 10h8M8 14h8M8 18h5"/>
             <path v-if="key === 'spaces'" d="M3 5h7l3 3h8v12H3zM3 11h18"/>
             <path v-if="key === 'boards'" d="M3 4h8v8H3zM14 4h7v5h-7zM3 15h8v5H3zM14 12h7v8h-7z"/>
@@ -137,19 +159,20 @@ load()
         </button>
       </template>
     </nav>
-    <Reports v-if="section==='reports' && info?.reports"/>
+    <Operations v-if="section==='operations' && info?.operations"/>
+    <Reports v-else-if="section==='reports' && info?.reports"/>
     <Spaces v-else-if="section==='spaces' && info?.spaces" @open="showBoard"/>
     <Boards :initial="boardId" v-else-if="section==='boards' && info?.boards" :catalog="info"/>
     <Dialog v-else-if="section==='dialog' && info?.dialog"/>
-    <Metrics v-else-if="section==='metrics' && info?.metricsCenter"/>
+    <Metrics :jobs="!!info?.jobs" v-else-if="section==='metrics' && info?.metricsCenter"/>
     <DataCenter v-else-if="section !== 'sales' && info?.dataCenter" :key="section" :section="section"/>
   <main v-else class="wrap" :aria-busy="pending">
     <div class="head">
       <div>
-        <h1>销售周报 <small v-if="info?.snapshot.batch.startsWith('acceptance-')" class="sample">验收样本</small></h1>
+        <h1>销售周报 <small v-if="info?.snapshot?.batch.startsWith('acceptance-')" class="sample">验收样本</small></h1>
         <p>{{ range }} <span v-if="range"> · 与前一自然周对比</span></p>
       </div>
-      <div class="controls" v-if="info">
+      <div class="controls" v-if="info?.snapshot">
         <select v-if="info.regions.length" aria-label="区域" :disabled="pending" :value="plan.region ?? ''" @change="filter($event, 'region')">
           <option value="">全部区域</option><option v-for="r in info.regions" :key="r">{{ r }}</option>
         </select>
@@ -160,7 +183,7 @@ load()
         <button :disabled="pending" @click="load(initial, undefined, 'reset')">重置</button>
       </div>
     </div>
-    <form v-if="info?.canAsk" @submit.prevent="question.trim() && load({}, question.trim())">
+    <form v-if="info?.canAsk && info?.snapshot" @submit.prevent="question.trim() && load({}, question.trim())">
       <div class="input">
         <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
         <input aria-label="问数" v-model="question" :disabled="pending" maxlength="120" :placeholder="options[0]">
@@ -170,7 +193,7 @@ load()
         <button type="button" v-for="q in options" :key="q" :disabled="pending" @click="load({}, q)">{{ q }}</button>
       </div>
     </form>
-    <p role="alert" v-if="error">{{ error }}{{ data ? ' 下方保留上次结果。' : '' }} <button v-if="!info" @click="load()">重新加载</button></p>
+    <p role="alert" v-if="error">{{ error }}{{ data ? ' 下方保留上次结果。' : '' }} <button v-if="!info?.snapshot" @click="load()">重新加载</button></p>
     <p v-if="lastQuestion" class="last">已应用问法「{{ lastQuestion }}」</p>
     <template v-if="data && total && info && selected">
       <div class="stats">

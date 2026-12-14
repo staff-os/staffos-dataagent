@@ -112,7 +112,7 @@ class Dialog {
 			String g = groups.stream().filter(f -> f.key().equals("region")).findFirst().orElse(groups.get(0)).name();
 			for (Release r : metrics.stream().limit(3).toList()) suggestions.add((date == null ? "" : "上周") + r.spec().name() + "按" + g + "拆分");
 		}
-		var plan = model.plan(req.question().strip(), previous == null ? null : previous.intent(), options);
+		var plan = model.plan(a.scope(), req.question().strip(), previous == null ? null : previous.intent(), options);
 		if (plan == null) return new Reply(null, "请明确指标和时间范围，或选择下方示例。", null, null, suggestions);
 		if (plan.region() != null && !options.regions().contains(plan.region()) || plan.channel() != null && !options.channels().contains(plan.channel()))
 			throw SalesScope.denied();

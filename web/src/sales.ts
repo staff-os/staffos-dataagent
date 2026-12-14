@@ -18,6 +18,8 @@ export interface Catalog {
   source: 'demo' | 'postgresql'
   planner: 'rules' | 'llm'
   canAsk: boolean
+  operations: boolean
+  jobs: boolean
   reports: boolean
   spaces: boolean
   boards: boolean
@@ -31,7 +33,7 @@ export interface Catalog {
   dimensions: Dimension[]
   regions: string[]
   channels: string[]
-  snapshot: Snapshot
+  snapshot: Snapshot | null
 }
 export type Amount = Partial<Record<Metric, number>>
 export interface Row { label: string; previous: Amount; current: Amount; delta: number }
@@ -68,6 +70,7 @@ const messages: Record<number, string> = {
   401: '登录已过期，请回到 StaffOS 重新登录。',
   403: '当前账号无权访问此数据或操作。',
   409: '完整数据尚未就绪，或批次已变化。请重新加载周报。',
+  429: '队列繁忙或个人任务已达上限，请稍后再试。',
   502: '模型暂时不可用，仍可手动筛选和切换指标。',
   503: '身份或数据服务暂时不可用，请稍后重试。',
 }
@@ -82,11 +85,14 @@ export async function api<T>(path: string, body?: object): Promise<T> {
     cache: 'no-store', redirect: 'error', credentials: 'same-origin',
     signal: AbortSignal.timeout(50000),
   })
-  if (response.status === 401) notifyPortal('SESSION_EXPIRED', { reason: 'session_expired' })
+  if (response.status === 401) {
+    window.dispatchEvent(new Event('analytics-expired'))
+    notifyPortal('SESSION_EXPIRED', { reason: 'session_expired' })
+  }
   if (!response.ok) throw new ApiError(response.status)
   return response.json()
 }
-export const catalog = () => api<Catalog>('catalog')
+export const catalog = (workspace = false) => api<Catalog>(workspace ? 'catalog?workspace=true' : 'catalog')
 export function query(info: Catalog, plan: Plan, question?: string): Promise<Analysis> {
   const { snapshot } = info
   if (!info.canQuery) return api('dashboards/sales/render', { region: plan.region, channel: plan.channel, snapshot })

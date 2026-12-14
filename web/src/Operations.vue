@@ -1,0 +1,90 @@
+<script setup lang="ts">
+import { onBeforeUnmount, ref, computed } from 'vue'
+import { api,ApiError } from './sales'
+
+interface Model { name:string; prompt:string }
+interface Event { user:number;category:string;operation:string;outcome:string;elapsed:number;units:number;recordedAt:string }
+interface Operations {
+  models:{ revision:number; current:Model; available:string[]; prompts:string[]; manage:boolean }
+  events:Event[]
+  totals:{ events:number;calls:number;errors:number;slow:number;tokens:number }
+  queue:{ running:number;waiting:number;capacity:number }
+  cache:{ entries:number;hits:number;misses:number }
+}
+const info=ref<Operations>()
+const selected=ref<Model>()
+const busy=ref(false)
+const warning=ref('')
+const message=ref('')
+const monitor=ref(false)
+const alerts=ref(false)
+const filtered=computed(()=>info.value?.events.filter(e=>!alerts.value||e.elapsed>5000||e.outcome.startsWith('5')||e.outcome==='FAILED')??[])
+const category:Record<string,string>={API:'接口',MODEL:'模型',TASK:'后台任务'}
+async function load(change=false) {
+  if(busy.value)return
+  busy.value=true;warning.value=message.value=''
+  try {
+    if(change) await api('operations/model',{revision:info.value?.models.revision,choice:selected.value})
+    const result=await api<Operations>('operations')
+    if(!selected.value||change||!monitor.value||result.models.revision!==info.value?.models.revision)selected.value={...result.models.current}
+    info.value=result
+    if(change)message.value='已更新模型与提示版本，下次问数生效。'
+  } catch(e) {
+    if(e instanceof ApiError&&[401,403].includes(e.status)){info.value=selected.value=undefined;monitor.value=false}
+    warning.value=e instanceof ApiError&&e.status===409?'配置已变化，请先刷新。':e instanceof ApiError?e.message:'暂时无法读取监控。'
+  } finally {busy.value=false}
+}
+const timer=setInterval(()=>{if(monitor.value&&!document.hidden)load()},15000)
+onBeforeUnmount(()=>clearInterval(timer))
+load()
+</script>
+
+<template>
+  <main class="center wrap" :aria-busy="busy">
+    <div class="head">
+      <div><h1>运行管理</h1><p>租户近 24 小时事件统计 · 进程队列与缓存实时状态</p></div>
+      <div class="controls"><label><input type="checkbox" v-model="monitor"> 每 15 秒刷新</label>
+        <button :disabled="busy" @click="load()">刷新</button></div>
+    </div>
+    <p v-if="warning" role="alert">{{warning}}</p>
+    <p v-if="message" role="status">{{message}}</p>
+    <template v-if="info">
+      <div class="numbers">
+        <div class="sheet">事件总数<strong>{{info.totals.events}}</strong></div>
+        <div class="sheet">服务失败 / 超过 5 秒<strong>{{info.totals.errors}} / {{info.totals.slow}}</strong></div>
+        <div class="sheet">模型调用 / 已上报 Token<strong>{{info.totals.calls}} / {{info.totals.tokens}}</strong></div>
+        <div class="sheet">执行中 / 等待中<strong>{{info.queue.running}} / {{info.queue.waiting}}</strong></div>
+      </div>
+      <section class="sheet options">
+        <h2>模型与提示版本</h2>
+        <p>生效配置 · {{info.models.current.name}} · {{info.models.current.prompt}} · 修订 {{info.models.revision}}</p>
+        <div v-if="selected && info.models.available.length && info.models.manage" class="controls">
+          <label>模型<select v-model="selected.name"><option v-for="m in info.models.available" :key="m">{{m}}</option></select></label>
+          <label>提示版本<select v-model="selected.prompt"><option v-for="p in info.models.prompts" :key="p">{{p}}</option></select></label>
+          <button class="primary" :disabled="busy" @click="load(true)">应用配置</button>
+        </div>
+        <p>可选模型由服务器登记。严格版遇到条件不明确时优先澄清。</p>
+      </section>
+      <div class="line">
+        <h2>最近 80 条事件</h2>
+        <label><input type="checkbox" v-model="alerts"> 仅异常或慢请求</label>
+      </div>
+      <p>批次缓存 · {{info.cache.entries}} 条，命中 {{info.cache.hits}} 次，未命中 {{info.cache.misses}} 次</p>
+      <div class="sheet table"><table>
+        <thead><tr><th>时间</th><th>用户</th><th>类型</th><th>操作</th><th>状态</th><th>耗时 ms</th><th>Token</th></tr></thead>
+        <tbody><tr v-for="(e,i) in filtered" :key="i"><td>{{new Date(e.recordedAt).toLocaleString('zh-CN')}}</td>
+          <td>{{e.user}}</td><td>{{category[e.category]??e.category}}</td><td>{{e.operation}}</td>
+          <td>{{e.outcome}}</td><td>{{e.elapsed}}</td><td>{{e.units||'—'}}</td></tr></tbody>
+      </table><p v-if="!filtered.length" class="empty">暂无匹配事件</p></div>
+    </template>
+  </main>
+</template>
+<style scoped>
+@media(max-width:480px){.center .numbers{grid-template-columns:repeat(2,minmax(0,1fr))}.center .numbers strong{font-size:20px;overflow-wrap:anywhere}}
+.numbers{display:grid;grid-template-columns:repeat(auto-fit,minmax(176px,1fr));gap:12px}
+.numbers .sheet,.options{padding:18px;font-size:13px}
+.numbers strong{display:block;font-size:26px;margin-top:8px}
+.options{margin:18px 0 28px}
+p,label{font-size:13px}
+.options select{margin-left:10px}
+</style>

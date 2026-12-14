@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { api, ApiError } from './sales'
-import { fmt, type Result, type Query, type Library } from './metrics'
+import { fmt, ops, type Result, type Query, type Library } from './metrics'
 import type { Directory, Asset } from './data'
 import MetricResult from './MetricResult.vue'
 import Visual from './Visual.vue'
@@ -20,6 +20,7 @@ const error=ref('')
 const busy=ref(false)
 const reply=ref<Reply>()
 const result=computed(()=>reply.value?.result)
+const groupLabel=computed(()=>result.value?.query.groups.map(g=>active.value?.body.published?.fields.find(f=>f.key===g)?.name ?? g).join(' / ') || '合计')
 const parent=ref<Asset<Turn>>()
 const available=computed(()=>data.value?.datasets.filter(d=>library.value?.current.some(r=>r.spec.dataset===d.id)) ?? [])
 const active=computed(()=>available.value.find(d=>d.id===dataset.value))
@@ -98,8 +99,8 @@ load()
         </div>
       </section>
       <section v-if="result && reply" class="answer">
-        <h2>{{result.metric.spec.name}} · {{fmt(result.total.value,result.metric.spec.unit)}}</h2>
-        <p>{{result.metric.spec.meaning}} · {{result.metric.spec.op}} · {{result.query.groups.join(' / ') || '合计'}} · {{Object.values(result.query.filters).join(' / ') || '全部授权范围'}}</p>
+        <h2>{{result.metric.spec.name}} · <template v-if="result.metric.spec.unit==='分' && result.total.value!=null">{{fmt(result.total.value/1000000,' 万元')}}（{{fmt(result.total.value,' 分')}}）</template><template v-else>{{fmt(result.total.value,result.metric.spec.unit)}}</template></h2>
+        <p>{{result.metric.spec.meaning}} · {{ops[result.metric.spec.op]}} · {{groupLabel}} · {{Object.values(result.query.filters).join(' / ') || '全部授权范围'}}</p>
         <Visual v-if="['BAR','LINE'].includes(reply.chart) && result.rows.length" :result="result" :kind="reply.chart"/>
         <MetricResult :result="result"/>
         <div v-if="history?.rate" class="hints">结果反馈

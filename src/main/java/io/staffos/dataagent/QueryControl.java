@@ -1,0 +1,45 @@
+package io.staffos.dataagent;
+
+import java.sql.PreparedStatement;
+import java.sql.SQLException;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CancellationException;
+import org.springframework.jdbc.core.RowMapper;
+import org.springframework.jdbc.core.RowMapperResultSetExtractor;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+
+// 当前线程只绑定本次任务的语句，中止时同时通知 JDBC 驱动。
+final class QueryControl {
+	static final ThreadLocal<QueryControl> ACTIVE = new ThreadLocal<>();
+	private volatile PreparedStatement active;
+	private volatile boolean cancelled;
+
+	void cancel() {
+		cancelled = true;
+		var stmt = active;
+		if (stmt != null) {
+			try {
+				stmt.cancel();
+			} catch (SQLException ignored) {
+				// 驱动可能已在另一线程关闭语句，取消后仍丢弃查询结果。
+			}
+		}
+	}
+
+	static <T> List<T> fetch(NamedParameterJdbcTemplate jdbc, String sql, Map<String, Object> params, RowMapper<T> mapper) {
+		QueryControl control = ACTIVE.get();
+		if (control == null) return jdbc.query(sql, params, mapper);
+		return jdbc.execute(sql, params, statement -> {
+			control.active = statement;
+			try {
+				if (control.cancelled) throw new CancellationException();
+				try (var rs = statement.executeQuery()) {
+					return new RowMapperResultSetExtractor<>(mapper).extractData(rs);
+				}
+			} finally {
+				control.active = null;
+			}
+		});
+	}
+}

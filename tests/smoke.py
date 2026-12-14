@@ -1,4 +1,5 @@
 """使用临时进程验证本地演示包，结束后释放端口。"""
+
 import os
 import time
 import socket
@@ -48,8 +49,10 @@ def verify(url):
         page.get_by_role("button", name="重置").click()
         expect(page.get_by_role("alert")).to_have_count(0)
         frame = page
+
         def click(name):
             frame.get_by_role("button", name=name, exact=True).first.click()
+
         click("数据源")
         click("检查")
         click("测试连接")
@@ -125,27 +128,53 @@ def verify(url):
         expect(frame.locator(".paper h3").first).to_contain_text("80000000", timeout=15000)
         expect(frame.locator(".paper .table").first).to_be_visible()
         import zipfile
-        for label, ext, part in [("Word","docx","word/document.xml"),("Excel","xlsx","xl/workbook.xml")]:
+
+        for label, ext, part in [("Word", "docx", "word/document.xml"), ("Excel", "xlsx", "xl/workbook.xml")]:
             with page.expect_download() as item:
                 click(label)
-            filename = "target/report."+ext
+            filename = "target/report." + ext
             item.value.save_as(filename)
             with zipfile.ZipFile(filename) as z:
                 assert part in z.namelist()
-        page.pdf(path="target/report.pdf",format="A4")
+        page.pdf(path="target/report.pdf", format="A4")
         click("订阅报告")
         click("暂停订阅")
-        expect(frame.get_by_role("button",name="恢复订阅").first).to_be_visible()
+        expect(frame.get_by_role("button", name="恢复订阅").first).to_be_visible()
         click("销售周报")
+        click("运行管理")
+        expect(frame.locator(".options")).to_contain_text("本地规则")
+        click("指标中心")
+        frame.get_by_placeholder("搜索指标或术语").fill("净额")
+        click("分析")
+        click("后台查询")
+        expect(frame.get_by_role("status")).to_contain_text("已完成", timeout=15000)
         page.set_viewport_size({"width": 390, "height": 840})
-        page.wait_for_timeout(450)
-        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-        page.screenshot(path="target/mobile-board.png", full_page=True)
-        click("销售周报")
-        page.set_viewport_size({"width": 390, "height": 840})
-        page.wait_for_timeout(550)
-        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-        page.screenshot(path="target/mobile.png", full_page=True)
+        for section in [
+            "智能问数",
+            "仪表板",
+            "项目空间",
+            "智能报告",
+            "指标中心",
+            "数据集",
+            "数据源",
+            "数据权限",
+            "运行管理",
+            "销售周报",
+        ]:
+            click(section)
+            if section == "仪表板":
+                expect(page.locator(".widget .visual svg").first).to_be_visible()
+                expect(page.locator(".widget .table").first).to_contain_text("华东")
+            elif section == "销售周报":
+                expect(page.locator(".stat").first).to_contain_text("80 万元")
+            else:
+                expect(page.locator("h1")).to_have_text(section)
+            expect(page.locator('main[aria-busy="true"]')).to_have_count(0)
+            page.evaluate("new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true))))")
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), section
+            if section in ("仪表板", "销售周报"):
+                name = "mobile-board" if section == "仪表板" else "mobile"
+                page.screenshot(path="target/" + name + ".png", full_page=True, animations="disabled")
         assert not errors, errors
         browser.close()
 

@@ -26,6 +26,12 @@ services:
     ports: ["127.0.0.1:${FIXTURE_PORT:?仅供集成测试}:8080"]
     volumes: ["./tests/fixture.py:/fixture.py:ro"]
 networks:
-  browser: {}
+  browser:
+    ipam:
+      config:
+        - subnet: "198.18.${FIXTURE_NET:-210}.0/28"
   analysis:
     internal: true
+    ipam:
+      config:
+        - subnet: "198.18.${FIXTURE_NET:-210}.16/28"

@@ -25,6 +25,15 @@ import tools.jackson.databind.ObjectMapper;
 
 @Component
 class StaffAccess {
+	private static final Set<String> DEMO_FEATURES = Set.of(
+		"analytics:data:read", "analytics:data:manage", "analytics:data:preview", "analytics:access:manage",
+		"analytics:metric:read", "analytics:metric:edit", "analytics:metric:publish", "analytics:explore:run",
+		"analytics:chat:history", "analytics:chat:plan", "analytics:run:rate",
+		"analytics:board:read", "analytics:board:render", "analytics:board:edit",
+		"analytics:space:read", "analytics:space:manage", "analytics:space:approve", "analytics:work:organize",
+		"analytics:report:read", "analytics:report:run", "analytics:report:export", "analytics:report:subscribe",
+		"analytics:ops:read", "analytics:model:manage", "analytics:run:submit", "analytics:run:read", "analytics:run:cancel");
+
 	private final Settings config;
 	private final Metadata meta;
 	private final String demoRegions;
@@ -39,35 +48,55 @@ class StaffAccess {
 		this.mapper = mapper;
 	}
 
-	record Actor(SalesScope scope,Long org, Set<String> codes,List<String> datasets,boolean steward) {
-        boolean has(String code) { return codes.contains("analytics:"+code); }
-        void require(String code) { if (!has(code)) throw SalesScope.denied(); }
-        void manage(String code) {
-            if (!steward) throw SalesScope.denied();
-            require(code);
-        }
-        long tenant(){return scope.tenantId();}
-        long uid(){return scope.userId();}
-    }
+	record Actor(SalesScope scope, Long org, Set<String> codes, List<String> datasets, boolean steward) {
+		boolean has(String code) {
+			return codes.contains("analytics:" + code);
+		}
+
+		void require(String code) {
+			if (!has(code)) throw SalesScope.denied();
+		}
+
+		void manage(String code) {
+			if (!steward) throw SalesScope.denied();
+			require(code);
+		}
+
+		long tenant() {
+			return scope.tenantId();
+		}
+
+		long uid() {
+			return scope.userId();
+		}
+	}
 
 	enum Subject {
 		USER, ORG
 	}
 
-	record Policy(Subject subject,long member,boolean enabled,List<String> regions,List<String> channels,List<Metric> metrics,List<Dimension> dimensions,List<String> datasets) {
-        String id(){return subject+"-"+member;}
-        SalesScope resolve(long tenant,long user,boolean query,boolean render,boolean ask) {
-            if(!enabled) throw SalesScope.denied();
-            return new SalesScope(tenant,user,regions,channels,metrics,dimensions,query,render,ask);
-        }
-    }
+	record Policy(Subject subject, long member, boolean enabled, List<String> regions, List<String> channels,
+		List<Metric> metrics, List<Dimension> dimensions, List<String> datasets) {
+		String id() {
+			return subject + "-" + member;
+		}
+
+		SalesScope resolve(long tenant, long user, boolean query, boolean render, boolean ask) {
+			if (!enabled) throw SalesScope.denied();
+			return new SalesScope(tenant, user, regions, channels, metrics, dimensions, query, render, ask);
+		}
+	}
 
 	SalesScope current(HttpServletRequest request) {
 		return actor(request).scope();
 	}
 
 	Actor actor(HttpServletRequest request) {
-		if (config.demo()) return new Actor(SalesScope.demo(demoRegions), null, Set.of("analytics:data:read", "analytics:data:manage", "analytics:data:preview", "analytics:access:manage", "analytics:metric:read", "analytics:metric:edit", "analytics:metric:publish", "analytics:explore:run", "analytics:chat:history", "analytics:chat:plan", "analytics:run:rate", "analytics:board:read", "analytics:board:render", "analytics:board:edit", "analytics:space:read", "analytics:space:manage", "analytics:space:approve", "analytics:work:organize", "analytics:report:read", "analytics:report:run", "analytics:report:export", "analytics:report:subscribe"), List.of(), true);
+		if (config.demo()) {
+			var demo = new Actor(SalesScope.demo(demoRegions), null, DEMO_FEATURES, List.of(), true);
+			request.setAttribute(Actor.class.getName(), demo);
+			return demo;
+		}
 		if ("POST".equals(request.getMethod())
 			&& (!config.origin().toString().equals(request.getHeader("Origin")) || !"1".equals(request.getHeader("X-Analytics-Request"))))
 			throw SalesScope.denied();
@@ -78,6 +107,21 @@ class StaffAccess {
 		String session = sessions.get(0).getValue();
 		if (!session.equals(request.getHeader("X-Platform-Session-Id"))) throw unauthorized();
 
+		var verified = resolve(session, request.getHeader("X-Platform-Tenant-Id"), request.getHeader("X-Platform-User-Id"));
+		request.setAttribute(Actor.class.getName(), verified);
+		return verified;
+	}
+
+	// 任务队列只在内存持有短期证明，不保留 Servlet 请求对象。
+	Runnable recheck(HttpServletRequest request, Actor actor) {
+		if (config.demo()) return () -> {};
+		String sid = request.getHeader("X-Platform-Session-Id");
+		return () -> {
+			if (!actor.equals(resolve(sid, Long.toString(actor.tenant()), Long.toString(actor.uid())))) throw SalesScope.denied();
+		};
+	}
+
+	private Actor resolve(String session, String tenantHeader, String userHeader) {
 		// 单独构建回查请求，不能把原请求的其他 Cookie、身份头或令牌转交上游。
 		JsonNode result = remote.send(HttpRequest.newBuilder(config.gateway().resolve("/auth/me")).timeout(Duration.ofSeconds(4))
 			.header("Cookie", "STAFFOS_SID=" + session).GET().build(), true);
@@ -85,8 +129,8 @@ class StaffAccess {
 		JsonNode user = context.path("user");
 		if (result.path("code").asInt(-1) != 200 || user.path("pwdMustChange").asBoolean(true) || !user.path("pwdMustChange").isBoolean()
 			|| user.path("locked").asBoolean(false) || !user.path("enabled").asBoolean(true) || expired(user.path("accountExpireAt"))) throw unauthorized();
-		long tenant = identity(user.path("tenantId"), request.getHeader("X-Platform-Tenant-Id"));
-		long uid = identity(user.path("userId"), request.getHeader("X-Platform-User-Id"));
+		long tenant = identity(user.path("tenantId"), tenantHeader);
+		long uid = identity(user.path("userId"), userHeader);
 		boolean product = false;
 		for (JsonNode item : context.path("products")) {
 			if ("analytics".equals(item.path("productKey").asString(""))) product = true;

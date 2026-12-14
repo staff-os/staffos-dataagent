@@ -1,4 +1,5 @@
 """使用已授权的验收会话测试 StaffOS 门户，最后注销本次会话。"""
+
 import os
 import re
 from pathlib import Path
@@ -32,8 +33,10 @@ def verify(page, origin):
     expect(frame.locator(".stat").first).to_contain_text("32 万元")
     expect(frame.get_by_label("区域", exact=True)).to_have_value("华东")
     expect(frame.get_by_label("渠道", exact=True)).to_have_value("线上")
+
     def click(name):
         frame.get_by_role("button", name=name, exact=True).first.click()
+
     click("数据源")
     click("检查")
     click("测试连接")
@@ -87,6 +90,14 @@ def verify(page, origin):
     click("生成报告")
     expect(frame.locator(".paper h3").first).to_contain_text("96000000", timeout=15000)
     expect(frame.locator(".paper .table").first).to_be_visible()
+    click("销售周报")
+    click("运行管理")
+    expect(frame.locator(".options")).to_contain_text("qwen3")
+    click("指标中心")
+    frame.get_by_placeholder("搜索指标或术语").fill("净额")
+    click("分析")
+    click("后台查询")
+    expect(frame.get_by_role("status")).to_contain_text("已完成", timeout=15000)
     click("销售周报")
     other = page.locator('a[href="/workspace/dataclassify"]')
     if other.count():

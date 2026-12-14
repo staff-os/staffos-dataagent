@@ -1,10 +1,10 @@
-# 销售周报接入指南 · 0.3
+# StaffOS 接入指南 · 1.0
 
 部署前先按[数据中心指南](data-center.md)准备独立元数据库和应用连接配置。
 
 下方集成脚本使用隔离的模拟网关，用于可重复的回归测试。
 
-本版提供一个可执行的销售主题。同一套查询会检查登录人能看哪些数据、问法对应哪个指标，以及金额能否回到账本。试点使用单实例服务和同步接口。下面的接入清单只包含已实现的四项业务 API。
+本版提供一个可执行的销售主题。同一套查询会检查登录人能看哪些数据、问法对应哪个指标，以及金额能否回到账本。试点使用单实例服务，下文列出销售周报的四个基础接口。全部接口见[运行清单](../../src/main/resources/META-INF/platform-manifest.yaml)。后台任务、模型管理与离线部署见[运维手册](operations.md)。
 
 | 入口 | 账本 | 认证 | 问数 |
 | --- | --- | --- | --- |
@@ -29,7 +29,7 @@ python tests/integration.py
 
 [集成用例](../../tests/integration.py)创建独立 Compose 项目，用 PostgreSQL 16 运行跨租户、重复批次、跨周退款等合成流水，按上海时间将样本平移到最近两个完整自然周。临时账号只获三张测试视图的 SELECT。数据库及后端不发布端口，只有模拟网关绑定随机本机端口。测试结束释放临时容器、网络、口令及数据。不要将 [fixture.py](../../tests/fixture.py) 用于其他环境。
 
-测试覆盖会话过期、身份冲突、强制改密、无产品、无入口、超管无数据授权、来源错误、查看者越权、隐藏指标、模型夹带额外字段、模型中断、执行中撤权、批次变化或不唯一、渠道追问、浏览器退出清屏。模拟用户仅获华东和净额权限，应见 35 万元，追问线上应见 25 万元。模拟服务用于检查请求格式和授权结果。真实网关登录、实际模型准确率、业务口径签字和压测仍需在试点环境完成。
+测试覆盖会话过期、身份冲突、强制改密、无产品、无入口、超管无数据授权、来源错误、查看者越权、隐藏指标、模型夹带额外字段、模型中断、执行中撤权、批次变化或不唯一、渠道追问、浏览器退出清屏。模拟用户仅获华东和净额权限，应见 35 万元，追问线上应见 25 万元。模拟服务用于检查请求格式和授权结果。切换到新的平台环境后应重新检查门户登录、问数效果和性能，并由业务人员确认口径。
 
 ## 2. 准备数据契约
 
@@ -52,7 +52,7 @@ python tests/integration.py
 1. 预演[运行清单](../../src/main/resources/META-INF/platform-manifest.yaml)，核对 analytics 是否已占用及权限停用差异。[14 项清单](pilot-manifest.yaml)是远期设计，不能直接同步。当前运行清单使用容器 DNS 地址，网关需要能解析 analytics-web 和 analytics-api，前后端各剥离两段前缀。模板需要审批和实际租户分配。
 2. 在隔离测试网络中准备网关和分析视图。网关能访问两个容器，允许 IAM 拉取内部清单，应用能访问受信网关、分析库和可选模型。示例编排不自动加入平台网络，不注册 Nacos，不发布宿主机端口。使用独立项目名，按隔离环境提供额外网络编排或受控 DNS。生产连接采用加密通道并校验证书。
 3. 将 [环境示例](../../deploy/staffos.env.example)复制为根目录 `.env.staffos`。填入只读连接、账号、密码、网关内网地址和门户浏览器来源。后两者只写协议、主机和可选端口，不带尾斜线。不要把密码拼进 URL。根据需要添加模型配置。
-4. 将 [授权样例](../../deploy/policy.example.json)复制为根目录 `.policy.json`，替换成试点账号。每个租户和用户组合只能有一条记录，重复则拒绝，未匹配时按数据中心的个人或主组织策略检查。该文件的每条记录均限定在 sales 主题和上述数据集。regions 先扣除 deniedRegions，剩余区域与 channels 同时限制行，用户筛选只能在其中缩小。每个维度 1 至 50 个候选值，每值最多 48 字符。dimensions 决定哪些维度可以分组或筛选，metrics 决定响应中的金额列。第一项指标和维度用于固定看板。净额由两项原始金额计算，授权 NET 并不会把其他金额返回给客户端。任意两项可推导第三项，敏感口径需整体评审。
+4. 将 [授权样例](../../deploy/policy.example.json)复制为根目录 `.policy.json`，替换成试点账号。每个租户和用户组合只能有一条记录，重复则拒绝，未匹配时按数据中心的个人或主组织策略检查。该文件用于初始化管理人员的身份和销售数据范围，管理功能还要求对应的平台权限。普通读者通过数据中心授权，不应加入初始化文件。regions 先扣除 deniedRegions，剩余区域与 channels 同时限制行，用户筛选只能在其中缩小。每个维度 1 至 50 个候选值，每值最多 48 字符。dimensions 决定哪些维度可以分组或筛选，metrics 决定响应中的金额列。第一项指标和维度用于固定看板。净额由两项原始金额计算，授权 NET 并不会把其他金额返回给客户端。任意两项可推导第三项，敏感口径需整体评审。
 5. 用下面的命令检查配置并启动隔离实例。若编排使用外部网络覆盖文件，在两条命令中都追加相同的 `-f` 参数。先在内部核对 `GET /.well-known/staffos-manifest.yaml` 返回正文。完成同名检查后再由平台管理员在隔离环境预演清单同步和角色审批，检查 `/workspace/analytics` 下的 `/apps/analytics/`。此过程不会由应用自动执行。
 
 ```sh
@@ -64,11 +64,11 @@ docker compose -p dataagent-pilot -f compose.yaml -f deploy/staffos.yaml up -d -
 
 ## 4. 指标和查询接口
 
-[指标定义](../../src/main/java/io/staffos/dataagent/SalesPlan.java)随代码发布，版本、别名、单位和计算方法在后端维护。sales@3 提供 NET v2 净销售额、PAID v1 实收、REFUND v1 退款。展示单位为万元，接口单位为分。计算公式改变时同步提升版本并复算基准。当前没有在线指标编辑审批、跨表模型、历史版本回放或异步任务队列。
+[指标定义](../../src/main/java/io/staffos/dataagent/SalesPlan.java)随代码发布，版本、别名、单位和计算方法在后端维护。sales@3 提供 NET v2 净销售额、PAID v1 实收、REFUND v1 退款。展示单位为万元，接口单位为分。计算公式改变时同步提升版本并复算基准。[指标中心](metrics.md)另有十个内置指标，并支持自定义指标编辑、复核、版本恢复和后台查询。跨表关联由上游授权视图维护。
 
 | 网关统一前缀 /api/analytics | 额外功能权限 | 行为 |
 | --- | --- | --- |
-| GET /catalog | analytics:catalog:read | 获取允许的指标、别名、单位、维度、筛选值、问数方式、快照 |
+| GET /catalog | analytics:catalog:read | 获取允许的指标、别名、单位、维度、筛选值、问数方式、快照。工作台可传 workspace=true 省略快照，销售查询时仍须验证批次 |
 | POST /dashboards/sales/render | analytics:dashboard:render | 仅允许 region、channel、snapshot，由服务端决定固定计划 |
 | POST /queries | analytics:query:run | 按 plan 和 snapshot 执行 |
 | POST /questions | analytics:query:run 及 analytics:chat:ask | 增加 question，在当前计划上追问 |
@@ -86,7 +86,7 @@ docker compose -p dataagent-pilot -f compose.yaml -f deploy/staffos.yaml up -d -
 
 ## 5. 模型接入和评测
 
-使用支持 Chat Completions 格式和 JSON 对象输出的获准端点。配置 DATAAGENT_ENDPOINT 完整路径、DATAAGENT_MODEL，按需配置 DATAAGENT_KEY。此模式把用户原文、上次条件和已授权的指标维度字典发给模型，避免在问题中输入敏感信息。程序不附加会话、用户编号、流水或查询结果。模型必须返回 metric、groupBy、region、channel 四个字段。服务端拒绝附加字段、无权维度和非法枚举。澄清或失败不执行查询，仍可手动筛选。模型请求超时 12 秒。
+使用支持 Chat Completions 格式和 JSON 对象输出的获准端点。配置 DATAAGENT_ENDPOINT 完整路径、DATAAGENT_MODEL，按需配置 DATAAGENT_KEY。此模式把用户原文、上次条件和已授权的指标维度字典发给模型，避免在问题中输入敏感信息。程序不附加会话、用户编号、流水或查询结果。周报的 /questions 要求模型返回 metric、groupBy、region、channel 四个字段。[智能问数](dialog.md)使用独立的多轮计划格式。服务端拒绝附加字段、无权维度和非法枚举。澄清或失败不执行查询，仍可手动筛选。模型请求超时 12 秒。
 
 先在本机使用合成数据验证候选模型。在根目录单独创建 `.env.model`，只写上述模型参数，使用以下命令。此方式无需连接平台或业务数据库。默认演示仍用规则，去掉覆盖文件重建即可恢复。
 
