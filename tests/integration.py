@@ -144,6 +144,27 @@ def verify_center(call):
     print("连接引用、版本并发、发布、权限继承与个人停用验证通过")
 
 
+def verify_dialog(call):
+    def ask(q, parent=None, sid="manager", status=200):
+        return call("dialog/ask", dict(dataset="sales", version=1, question=q, parent=parent), sid, status)
+
+    assert ask("不确定")["clarify"]
+    ask("越界", status=403)
+    ask("多余", status=400)
+    answer = ask("上周净销售额按区域拆分")
+    assert answer["result"]["total"]["value"] == 80000000 and answer["chart"] == "BAR"
+    parent = answer["turn"]["id"]
+    ask("只看线上", parent, "reviewer", 403)
+    assert not call("dialog", sid="reviewer")["recent"]
+    follow = ask("只看线上", parent)
+    assert follow["result"]["total"]["value"] == 25000000
+    rated = call("dialog/rate", dict(id=parent, revision=1, rating="正确"), "manager")
+    assert rated["body"]["rating"] == "正确"
+    log = call("dialog", sid="manager")["recent"]
+    assert len(log) == 2 and "25000000" not in json.dumps(log)
+    print("问数澄清、上下文继承、个人历史隔离和反馈通过")
+
+
 def integration(directory):
     root = Path(directory).relative_to(Path.cwd()).as_posix()
     docker = ["docker"] if shutil.which("docker") else ["wsl", "-d", "Ubuntu-24.04", "--", "docker"]
@@ -213,6 +234,7 @@ DATAAGENT_POLICY_FILE=./{root}/policy.json
                 stdout=subprocess.PIPE).stdout.decode().index("key: analytics")
         call = verify(origin)
         verify_center(call)
+        verify_dialog(call)
         sql("INSERT INTO batches SELECT * FROM batches;")
         call("catalog", expected=409)
         sql("UPDATE batches SET complete=FALSE;")

@@ -37,6 +37,10 @@ class Datasets {
 	private final java.time.Clock clock;
 	private final DataSettings.Settings config;
 
+	java.time.LocalDate today() {
+		return config.demo() ? weekEnd() : java.time.LocalDate.now(clock);
+	}
+
 	java.time.LocalDate weekEnd() {
 		return config.demo() ? java.time.LocalDate.of(2026, 12, 14)
 			: java.time.LocalDate.now(clock).with(java.time.temporal.TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY));

@@ -28,7 +28,7 @@ class Fixture(BaseHTTPRequestHandler):
         if sid != "viewer":
             perms += ["query:run", "chat:ask"]
         if sid in ("manager", "member", "reviewer"):
-            perms += ["data:read", "data:preview", "access:manage", "data:manage", "metric:read", "metric:edit", "metric:publish", "explore:run"]
+            perms += ["data:read", "data:preview", "access:manage", "data:manage", "metric:read", "metric:edit", "metric:publish", "explore:run", "chat:plan", "chat:history", "run:rate"]
         if sid == "missing":
             perms.remove("entry")
         data = {
@@ -47,6 +47,20 @@ class Fixture(BaseHTTPRequestHandler):
         assert request["model"] == "fixture-model"
         assert request["chat_template_kwargs"] == {"enable_thinking": False}
         prompt = request["messages"][1]["content"]
+        context = json.loads(prompt)
+        if "options" in context:
+            assert not any(w in prompt for w in ("tenantId", "userId", "batch", "amount_cents", "35000000"))
+            question = context["question"]
+            plan = context["current"] or dict(metric="净销售额", group="区域", period="WEEK", region=None, channel=None, compare="PREVIOUS")
+            if question == "只看线上":
+                plan.update(channel="线上", period="KEEP")
+            elif question == "不确定":
+                plan = {"clarify": True}
+            elif question == "越界":
+                plan["region"] = "华南"
+            elif question == "多余":
+                plan["sql"] = "invalid"
+            return self.reply({"choices": [{"message": {"content": json.dumps(plan)}}]})
         assert all(word not in prompt for word in ("tenantId", "userId", "华北", "PAID", "REFUND", "35000000"))
         context = json.loads(prompt)
         question = context["question"]

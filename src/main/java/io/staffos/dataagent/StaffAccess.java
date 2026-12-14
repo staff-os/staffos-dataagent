@@ -67,7 +67,7 @@ class StaffAccess {
 	}
 
 	Actor actor(HttpServletRequest request) {
-		if (config.demo()) return new Actor(SalesScope.demo(demoRegions), null, Set.of("analytics:data:read", "analytics:data:manage", "analytics:data:preview", "analytics:access:manage", "analytics:metric:read", "analytics:metric:edit", "analytics:metric:publish", "analytics:explore:run"), List.of(), true);
+		if (config.demo()) return new Actor(SalesScope.demo(demoRegions), null, Set.of("analytics:data:read", "analytics:data:manage", "analytics:data:preview", "analytics:access:manage", "analytics:metric:read", "analytics:metric:edit", "analytics:metric:publish", "analytics:explore:run", "analytics:chat:history", "analytics:chat:plan", "analytics:run:rate"), List.of(), true);
 		if ("POST".equals(request.getMethod())
 			&& (!config.origin().toString().equals(request.getHeader("Origin")) || !"1".equals(request.getHeader("X-Analytics-Request"))))
 			throw SalesScope.denied();

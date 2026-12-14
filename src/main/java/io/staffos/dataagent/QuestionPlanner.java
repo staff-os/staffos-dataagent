@@ -1,4 +1,3 @@
-
 package io.staffos.dataagent;
 
 import java.net.http.HttpRequest;
@@ -38,15 +37,12 @@ class QuestionPlanner {
 		this.disableThinking = disableThinking;
 	}
 
-	SalesPlan plan(SalesScope scope, SalesPlan current, String question) {
-		if (!scope.canAsk()) throw SalesScope.denied();
-		scope.check(current);
-		if (question == null || question.isBlank() || question.length() > 120) throw SalesPlan.invalid();
-		if (config.endpoint() == null) return current.interpret(question, scope);
-		// 只发送获准使用的字典和条件，不发送账号、批次、流水或结果。
-		var input = Map.of("question", question, "current", current, "metrics", scope.metrics().stream().map(m -> m.definition).toList(), "dimensions",
-			scope.dimensions(), "regions", scope.visibleRegions(), "channels", scope.visibleChannels());
-		var messages = List.of(Map.of("role", "system", "content", INSTRUCTIONS), Map.of("role", "user", "content", mapper.writeValueAsString(input)));
+	boolean enabled() {
+		return config.endpoint() != null;
+	}
+
+	tools.jackson.databind.JsonNode complete(String instructions, Object input) {
+		var messages = List.of(Map.of("role", "system", "content", instructions), Map.of("role", "user", "content", mapper.writeValueAsString(input)));
 		var body = new HashMap<String, Object>();
 		body.put("model", config.model());
 		body.put("messages", messages);
@@ -66,7 +62,22 @@ class QuestionPlanner {
 			throw new ResponseStatusException(HttpStatus.BAD_GATEWAY);
 		}
 		try {
-			var json = mapper.readTree(message.asString());
+			return mapper.readTree(message.asString());
+		} catch (tools.jackson.core.JacksonException e) {
+			throw SalesPlan.invalid();
+		}
+	}
+
+	SalesPlan plan(SalesScope scope, SalesPlan current, String question) {
+		if (!scope.canAsk()) throw SalesScope.denied();
+		scope.check(current);
+		if (question == null || question.isBlank() || question.length() > 120) throw SalesPlan.invalid();
+		if (config.endpoint() == null) return current.interpret(question, scope);
+		// 只发送获准使用的字典和条件，不发送账号、批次、流水或结果。
+		var input = Map.of("question", question, "current", current, "metrics", scope.metrics().stream().map(m -> m.definition).toList(), "dimensions",
+			scope.dimensions(), "regions", scope.visibleRegions(), "channels", scope.visibleChannels());
+		try {
+			var json = complete(INSTRUCTIONS, input);
 			if (!json.isObject() || json.size() != 4 || !json.path("metric").isString() || !json.path("groupBy").isString()) throw SalesPlan.invalid();
 			for (String key : Set.of("region", "channel")) {
 				if (!json.path(key).isString() && !json.path(key).isNull()) throw SalesPlan.invalid();

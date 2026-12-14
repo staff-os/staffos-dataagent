@@ -66,6 +66,12 @@ class Metadata {
 		jdbc.queryForObject("SELECT tenant_id FROM bi_catalog_lock WHERE tenant_id=? FOR UPDATE", Long.class, tenant);
 	}
 
+	<T> List<Asset<T>> personal(StaffAccess.Actor actor, String kind, Class<T> type) {
+		return jdbc.query("SELECT * FROM bi_asset WHERE tenant_id=? AND kind=? AND owner_id=? ORDER BY changed_at DESC LIMIT 100",
+			(rs, i) -> new Asset<>(rs.getString("asset_id"), rs.getInt("revision"), rs.getLong("owner_id"), mapper.readValue(rs.getString("body"), type)),
+			actor.tenant(), kind, actor.uid());
+	}
+
 	<T> List<Asset<T>> list(long tenant, String kind, Class<T> type) {
 		return jdbc.query("SELECT * FROM bi_asset WHERE tenant_id=? AND kind=? ORDER BY changed_at DESC",
 			(rs, i) -> new Asset<>(rs.getString("asset_id"), rs.getInt("revision"), rs.getLong("owner_id"), mapper.readValue(rs.getString("body"), type)),

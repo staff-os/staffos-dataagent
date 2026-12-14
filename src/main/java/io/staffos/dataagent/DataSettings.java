@@ -75,7 +75,7 @@ class DataSettings {
 		return new WebMvcConfigurer() {
 			@Override
 			public void configurePathMatch(PathMatchConfigurer routes) {
-				if (settings.demo()) routes.addPathPrefix("/api/analytics", type -> type == SalesController.class || type == DataController.class || type == MetricController.class);
+				if (settings.demo()) routes.addPathPrefix("/api/analytics", type -> type == SalesController.class || type == DataController.class || type == MetricController.class || type == DialogController.class);
 			}
 		};
 	}
