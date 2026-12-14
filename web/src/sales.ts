@@ -72,6 +72,7 @@ const messages: Record<number, string> = {
   401: '登录已过期，请回到 StaffOS 重新登录。',
   403: '当前账号无权访问此数据或操作。',
   409: '完整数据尚未就绪，或批次已变化。请重新加载周报。',
+  422: '关联视图的匹配字段有重复值，请检查数据模型。',
   429: '队列繁忙或个人任务已达上限，请稍后再试。',
   502: '模型暂时不可用，仍可手动筛选和切换指标。',
   503: '身份或数据服务暂时不可用，请稍后重试。',
@@ -80,10 +81,11 @@ export class ApiError extends Error {
   constructor(public status: number) { super(messages[status] ?? '查询失败，请稍后重试。') }
 }
 export async function api<T>(path: string, body?: object): Promise<T> {
+  const upload = body instanceof FormData
   const response = await fetch('/api/analytics/' + path, {
     method: body ? 'POST' : 'GET',
-    headers: { 'Content-Type': 'application/json', 'X-Analytics-Request': '1' },
-    body: JSON.stringify(body),
+    headers: upload ? { 'X-Analytics-Request': '1' } : { 'Content-Type': 'application/json', 'X-Analytics-Request': '1' },
+    body: upload ? body : JSON.stringify(body),
     cache: 'no-store', redirect: 'error', credentials: 'same-origin',
     signal: AbortSignal.timeout(50000),
   })

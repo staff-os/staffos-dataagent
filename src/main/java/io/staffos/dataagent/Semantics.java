@@ -13,6 +13,7 @@ import org.springframework.stereotype.Service;
 import io.staffos.dataagent.Datasets.Definition;
 import io.staffos.dataagent.Metadata.Asset;
 import io.staffos.dataagent.StaffAccess.Actor;
+import io.staffos.dataagent.Warehouse.Field;
 import io.staffos.dataagent.Warehouse.Role;
 
 @Service
@@ -82,18 +83,15 @@ class Semantics {
 	Library library(Actor actor) {
 		actor.require("data:read");
 		actor.require("metric:read");
-		var visible = new HashSet<String>();
-		for (var a : datasets.visible(actor)) {
-			if (a.body().published() != null && Datasets.allColumns(actor)) visible.add(a.id() + "@" + a.body().version());
-		}
+		var visible = datasets.authorized(actor);
 		var releases = new ArrayList<Release>();
-		if (visible.contains("sales@1")) releases.addAll(SALES);
+		if (visible.containsKey("sales@1")) releases.addAll(SALES);
 		boolean edit = eligible(actor, "edit");
 		boolean review = eligible(actor, "publish");
 		var drafts = new ArrayList<Asset<Metric>>();
 		for (var a : meta.list(actor.tenant(), "metric", Metric.class)) {
 			var r = a.body().active();
-			if (r != null && visible.contains(ref(r.spec()))) releases.add(r);
+			if (r != null && visible.containsKey(ref(r.spec())) && fieldsAllowed(actor, r, visible.get(ref(r.spec())))) releases.add(r);
 			if (edit || review) drafts.add(a);
 		}
 		var history = edit || review ? meta.list(actor.tenant(), "release", Release.class).stream().map(Asset::body).toList() : List.<Release>of();
@@ -119,6 +117,12 @@ class Semantics {
 		Map<String, Release> resolved = new LinkedHashMap<>();
 		collect(actor.tenant(), root, new HashSet<>(), resolved);
 		return resolved;
+	}
+
+	private boolean fieldsAllowed(Actor actor, Release root, Definition definition) {
+		var keys = definition.fields().stream().map(Field::key).collect(java.util.stream.Collectors.toSet());
+		return dependencies(actor, root).values().stream().map(Release::spec)
+			.allMatch(s -> (s.field() == null || keys.contains(s.field())) && (s.filter() == null || keys.contains(s.filter())));
 	}
 
 	private void collect(long tenant, Release r, Set<String> path, Map<String, Release> resolved) {

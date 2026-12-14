@@ -2,6 +2,8 @@ package io.staffos.dataagent;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -74,6 +76,9 @@ class Explorer {
 		var spec = metric.spec();
 		var definition = datasets.published(actor, spec.dataset(), spec.version());
 		var tree = semantics.dependencies(actor, metric);
+		var fields = definition.fields().stream().map(Warehouse.Field::key).collect(Collectors.toSet());
+		if (tree.values().stream().map(Release::spec)
+			.anyMatch(s -> s.field() != null && !fields.contains(s.field()) || s.filter() != null && !fields.contains(s.filter()))) throw SalesScope.denied();
 		var dimensions = definition.fields().stream().filter(f -> f.role() == Role.DIMENSION || f.role() == Role.TIME)
 			.map(Warehouse.Field::key).toList();
 		if (q.groups() == null || q.groups().size() > 2 || q.groups().stream().distinct().count() != q.groups().size()
@@ -105,12 +110,9 @@ class Explorer {
 		if (ledger && q.time() != null && (!"posted_day".equals(q.time()) || q.start().isBefore(snapshot.previousStart())
 			|| q.end().isAfter(snapshot.endExclusive()) || prior != null && prior.start().isBefore(snapshot.previousStart()))) throw Metadata.conflict();
 		var cached = cache.lookup(new ResultCache.Key(actor, q, metric, definition, snapshot), () -> {
-			var buckets = datasets.use(actor.tenant(), definition, table -> {
-				var args = new HashMap<String, Object>();
-				args.put("tenant", actor.tenant());
-				args.put("regions", scope.regions());
-				args.put("channels", scope.channels());
-				String where = " WHERE tenant_id=:tenant AND region IN (:regions) AND channel IN (:channels)";
+			var buckets = datasets.use(actor, definition, table -> {
+				var args = new HashMap<>(ScopedView.parameters(actor));
+				String where = " WHERE " + ScopedView.scope("");
 				if (ledger) {
 					args.put("batch", snapshot.batch());
 					args.put("fromDay", snapshot.previousStart());
@@ -133,6 +135,8 @@ class Explorer {
 	}
 
 	private static List<Bucket> execute(Table table, Query q, Interval prior, Map<String, Release> tree, String where, Map<String, Object> args, boolean summarized) {
+		boolean hive = table.engine() == Warehouse.Engine.HIVE;
+		boolean clickhouse = table.engine() == Warehouse.Engine.CLICKHOUSE;
 		var formulas = new ArrayList<String>();
 		for (var r : tree.values()) {
 			var s = r.spec();
@@ -149,29 +153,45 @@ class Explorer {
 				args.put(key, s.equalsValue());
 				column = "CASE WHEN " + table.quote(s.filter()) + "=:" + key + " THEN " + column + " END";
 			}
-			String agg = s.op() == Op.DISTINCT ? "COUNT(DISTINCT " + column + ")" : s.op().name() + "(" + column + ")";
+			String agg = s.op() == Op.DISTINCT ? (clickhouse ? "uniqExact(" + column + ")" : "COUNT(DISTINCT " + column + ")")
+				: aggregate(s.op(), column, clickhouse);
 			if (summarized && s.op() == Op.COUNT) agg = "COALESCE(SUM(" + column + "),0)";
 			if (s.op() == Op.SUM && s.filter() != null) agg = "COALESCE(" + agg + ",0)";
 			formulas.add(agg + " AS v" + formulas.size());
 		}
 		String fields = String.join(",", formulas);
 		String keys = q.groups().stream().map(table::quote).collect(Collectors.joining(","));
+		String padding = "NULL,".repeat(q.groups().size());
+		String groupFields = keys;
+		if (hive || clickhouse) {
+			// Hive 的 UNION 要求列名一致，外层 LIMIT 统一作用于合计和所有分组。
+			var names = new ArrayList<String>();
+			var empty = new ArrayList<String>();
+			for (int i = 0; i < q.groups().size(); i++) {
+				String key = table.quote(q.groups().get(i));
+				names.add((hive ? "CAST(" + key + " AS STRING)" : key) + " AS g" + i);
+				empty.add((hive ? "CAST(NULL AS STRING)" : "NULL") + " AS g" + i + ",");
+			}
+			padding = String.join("", empty);
+			groupFields = String.join(",", names);
+		}
 		var statements = new ArrayList<String>();
 		// 合计和每组独立聚合，避免把均值、比例或去重计数直接相加。
 		for (int p = 0; p <= (prior == null ? 0 : 1); p++) {
 			String condition = where;
 			if (q.time() != null) {
-				args.put("start" + p, p == 0 ? q.start() : prior.start());
-				args.put("end" + p, p == 0 ? q.end() : prior.end());
+				args.put("start" + p, boundary(p == 0 ? q.start() : prior.start(), hive));
+				args.put("end" + p, boundary(p == 0 ? q.end() : prior.end(), hive));
 				String day = table.quote(q.time());
 				condition += " AND " + day + ">=:start" + p + " AND " + day + "<:end" + p;
 			}
 			String from = " FROM " + (summarized ? "sales_rollup_v" : table.name()) + condition;
-			String padding = "NULL,".repeat(q.groups().size());
 			statements.add("SELECT " + p + " AS period_no,1 AS is_total," + padding + fields + from + " HAVING COUNT(*)>0");
-			if (!keys.isEmpty()) statements.add("SELECT " + p + ",0," + keys + "," + fields + from + " GROUP BY " + keys);
+			if (!keys.isEmpty()) statements.add("SELECT " + p + " AS period_no,0 AS is_total," + groupFields + "," + fields + from + " GROUP BY " + keys);
 		}
-		List<Bucket> rows = QueryControl.fetch(table.jdbc(), String.join(" UNION ALL ", statements) + " LIMIT 1003", args, (rs, index) -> {
+		String union = String.join(" UNION ALL ", statements);
+		String sql = (hive || clickhouse ? "SELECT * FROM (" + union + ") scoped_buckets" : union) + " LIMIT 1003";
+		List<Bucket> rows = QueryControl.fetch(table.jdbc(), sql, args, (rs, index) -> {
 			boolean total = rs.getInt(2) == 1;
 			var labels = new ArrayList<String>();
 			if (!total) for (int i = 0; i < q.groups().size(); i++) labels.add(rs.getString(3 + i));
@@ -180,13 +200,33 @@ class Explorer {
 			BigDecimal value = null;
 			for (var release : tree.values()) {
 				var s = release.spec();
-				value = s.op().composite() ? calculate(s.op(), values.get(s.left()), values.get(s.right())) : rs.getBigDecimal(pos++);
+				value = s.op().composite() ? calculate(s.op(), values.get(s.left()), values.get(s.right())) : aggregateValue(rs, pos++, hive);
 				values.put(release.key(), value);
 			}
 			return new Bucket(rs.getInt(1) == 1, total, labels, value);
 		});
 		if (rows.size() > 1002) throw SalesPlan.invalid();
 		return rows;
+	}
+
+	private static String aggregate(Op op, String column, boolean clickhouse) {
+		if (clickhouse && op != Op.COUNT) return op.name().toLowerCase(java.util.Locale.ROOT) + "OrNull(" + column + ")";
+		return op.name() + "(" + column + ")";
+	}
+
+	private static Object boundary(LocalDate day, boolean hive) {
+		return hive ? new org.springframework.jdbc.core.SqlParameterValue(java.sql.Types.DATE, java.sql.Date.valueOf(day)) : day;
+	}
+
+	private static BigDecimal aggregateValue(ResultSet rows, int index, boolean hive) throws SQLException {
+		if (!hive) return rows.getBigDecimal(index);
+		// Hive JDBC 不能用 getBigDecimal 读取 BIGINT 聚合值。
+		String value = rows.getString(index);
+		try {
+			return value == null ? null : new BigDecimal(value);
+		} catch (NumberFormatException e) {
+			throw new SQLException("Hive 聚合结果不是有效数值", e);
+		}
 	}
 
 	static BigDecimal calculate(Op op, BigDecimal a, BigDecimal b) {

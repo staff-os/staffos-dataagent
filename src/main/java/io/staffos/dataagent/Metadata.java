@@ -76,6 +76,15 @@ class Metadata {
 			actor.tenant(), kind, id, actor.uid());
 	}
 
+	record Change<T>(int revision, long actor, String action, java.time.Instant at, T body) {
+	}
+
+	<T> List<Change<T>> changes(long tenant, String kind, String id, Class<T> type) {
+		return jdbc.query("SELECT revision,actor_id,action,changed_at,body FROM bi_change WHERE tenant_id=? AND kind=? AND asset_id=? ORDER BY revision DESC LIMIT 20",
+			(rs, i) -> new Change<>(rs.getInt("revision"), rs.getLong("actor_id"), rs.getString("action"), rs.getTimestamp("changed_at").toInstant(),
+				mapper.readValue(rs.getString("body"), type)), tenant, kind, id);
+	}
+
 	List<Reports.Notice> notices(StaffAccess.Actor actor) {
 		return jdbc.query("SELECT * FROM bi_delivery WHERE tenant_id=? AND owner_id=? ORDER BY due DESC LIMIT 50",
 			(rs, i) -> new Reports.Notice(rs.getString("subscription"), rs.getInt("revision"), rs.getDate("due").toLocalDate()),

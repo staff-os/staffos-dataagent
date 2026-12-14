@@ -18,9 +18,10 @@ def verify_routes():
     manifest = Path("src/main/resources/META-INF/platform-manifest.yaml").read_text(encoding="utf8")
     route = re.search(r"location ~ (\S+) \{", config).group(1)
     paths = re.findall(r"^\s+url: (\S+)$", manifest, re.M)
+    exact = set(re.findall(r"location = (\S+) \{", config))
     assert paths
     for path in paths:
-        assert re.fullmatch(route, "/api/analytics" + path), path
+        assert "/api/analytics" + path in exact or re.fullmatch(route, "/api/analytics" + path), path
 
 
 def verify(url):
@@ -104,12 +105,12 @@ def verify(url):
         def click(name):
             frame.get_by_role("button", name=name, exact=True).first.click()
 
-        click("数据源")
+        click("数据连接")
         click("检查")
         click("测试连接")
         expect(frame.get_by_role("status").first).to_contain_text("连接成功")
         click("关闭")
-        click("数据集")
+        click("数据模型")
         click("运行质量检查")
         expect(page.locator(".quality-state")).to_contain_text("可见记录")
         expect(page.get_by_role("meter").first).to_be_visible()
@@ -118,7 +119,7 @@ def verify(url):
         click("依赖关系")
         expect(page.locator(".lineage")).to_contain_text("PAID@1")
         expect(page.locator(".lineage")).to_contain_text("REFUND@1")
-        click("数据集")
+        click("数据模型")
         click("预览")
         expect(frame.get_by_role("dialog").locator("tbody tr").first).to_be_visible()
         click("关闭")
@@ -127,15 +128,37 @@ def verify(url):
         expect(frame.get_by_label("StaffOS 编号")).to_be_visible()
         click("关闭")
         click("销售周报")
-        click("数据集")
-        click("新增数据集")
+        click("数据连接")
+        click("销售分析库")
+        page.get_by_label("授权视图").select_option("sales_event_v")
+        expect(page.get_by_role("dialog")).to_contain_text("amount_cents")
+        click("从此视图建模")
         page.get_by_label("名称", exact=True).fill("订单流水验证")
+        page.get_by_label("每行代表什么").fill("一行是一笔入账事件")
         expect(page.get_by_label("region 的名称")).to_have_value("区域")
         click("保存草稿")
         line = page.get_by_role("row").filter(has_text="订单流水验证").first
         line.get_by_role("button", name="编辑").click()
-        click("发布数据集")
+        click("提交复核")
+        expect(line).to_contain_text("待复核")
+        line.get_by_role("button", name="检查与发布").click()
+        click("批准发布")
         expect(line.get_by_role("button", name="预览")).to_be_visible()
+        click("数据连接")
+        click("新增数据连接")
+        frame.get_by_label("来源类型", exact=True).select_option("CSV")
+        frame.get_by_label("名称", exact=True).fill("文件连接验证")
+        frame.get_by_label("选择文件").set_input_files(
+            {"name": "orders.csv", "mimeType": "text/csv", "buffer": "金额,业务日期\n42,2026-12-09\n".encode()}
+        )
+        frame.get_by_label("数据区域").select_option("华东")
+        frame.get_by_label("数据渠道").select_option("线上")
+        click("导入并保存")
+        click("文件连接验证")
+        frame.get_by_label("授权视图").select_option("imported")
+        expect(frame.get_by_role("dialog")).to_contain_text("金额")
+        expect(frame.get_by_role("dialog")).to_contain_text("1 行")
+        click("关闭")
         click("销售周报")
         click("指标中心")
         frame.get_by_placeholder("搜索指标或术语").fill("净额")
@@ -219,8 +242,8 @@ def verify(url):
             "项目空间",
             "智能报告",
             "指标中心",
-            "数据集",
-            "数据源",
+            "数据模型",
+            "数据连接",
             "数据权限",
             "运行管理",
             "销售周报",

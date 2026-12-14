@@ -1,12 +1,15 @@
 package io.staffos.dataagent;
 
 import java.nio.file.Path;
+import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.SQLException;
 import java.sql.Types;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 
 import org.springframework.core.env.Environment;
@@ -24,14 +27,56 @@ import tools.jackson.databind.ObjectMapper;
 @Component
 class Warehouse {
 	enum Engine {
-		POSTGRESQL, MYSQL, H2
+		POSTGRESQL("jdbc:postgresql://", "\""), MYSQL("jdbc:mysql://", "`"),
+		HIVE("jdbc:hive2://", "`"), CLICKHOUSE("jdbc:clickhouse:", "`"),
+		H2(null, ""), EXCEL(null, ""), CSV(null, "");
+
+		final String prefix;
+		private final String delimiter;
+
+		Engine(String prefix, String delimiter) {
+			this.prefix = prefix;
+			this.delimiter = delimiter;
+		}
+
+		String quote(String key) {
+			if (!identifier(key)) throw SalesPlan.invalid();
+			return delimiter + key + delimiter;
+		}
+
+		boolean file() {
+			return this == EXCEL || this == CSV;
+		}
+
+		boolean validUrl(String url) {
+			if (prefix == null || url == null || !url.startsWith(prefix)) return false;
+			String address = url.substring(prefix.length());
+			return switch (this) {
+				case HIVE -> !address.isEmpty() && !address.startsWith("/") && !url.toLowerCase(java.util.Locale.ROOT).contains("initfile");
+				case CLICKHOUSE -> address.matches("(?:https?:)?//[^/\\s]+(?:/[^\\s]*)?");
+				default -> !address.isEmpty() && !address.startsWith("/");
+			};
+		}
 	}
 
 	enum Role {
 		DIMENSION, MEASURE, TIME, ID
 	}
 
-	record Field(String key, String name, Role role, String type) {
+	static final class ConnectionUnavailable extends ResponseStatusException {
+		ConnectionUnavailable() {
+			super(HttpStatus.SERVICE_UNAVAILABLE);
+		}
+
+		ConnectionUnavailable(SQLException cause) {
+			super(HttpStatus.SERVICE_UNAVAILABLE, null, cause);
+		}
+	}
+
+	record Field(String key, String name, Role role, String type, String description) {
+		Field(String key, String name, Role role, String type) {
+			this(key, name, role, type, null);
+		}
 	}
 
 	record Binding(long tenant, String key, Engine engine, String schema, List<String> views) {
@@ -43,30 +88,33 @@ class Warehouse {
     }
 
 	record Table(NamedParameterJdbcTemplate jdbc,String name,Engine engine) {
-        String quote(String key){
-            if(!identifier(key)) throw SalesPlan.invalid();
-            if(engine==Engine.H2) return key;
-            return engine==Engine.MYSQL ? "`"+key+"`":"\""+key+"\"";
-        }
+        String quote(String key){return engine.quote(key);}
         List<Field> fields(){
             return jdbc.query("SELECT * FROM "+name+" WHERE 1=0",Map.of(),rs->{
                 var fields=new ArrayList<Field>();
                 var md=rs.getMetaData();
+                boolean tenant = false, region = false, channel = false;
                 for(int i=1;i<=md.getColumnCount();i++){
                     String key=md.getColumnLabel(i);
+                    if (key != null && engine == Engine.HIVE) key = key.substring(key.lastIndexOf('.') + 1);
                     if(!identifier(key)) continue;
                     if(engine==Engine.H2) key=key.toLowerCase(java.util.Locale.ROOT);
-                    Role role=switch(md.getColumnType(i)){
+                    int jdbcType = md.getColumnType(i);
+                    Role role=switch(jdbcType){
                         case Types.DATE,Types.TIMESTAMP,Types.TIMESTAMP_WITH_TIMEZONE -> Role.TIME;
-                        case Types.SMALLINT,Types.INTEGER,Types.BIGINT,Types.DECIMAL,Types.FLOAT,Types.NUMERIC,Types.DOUBLE,Types.REAL -> Role.MEASURE;
+                        case Types.TINYINT,Types.SMALLINT,Types.INTEGER,Types.BIGINT,Types.DECIMAL,Types.FLOAT,Types.NUMERIC,Types.DOUBLE,Types.REAL -> Role.MEASURE;
                         case Types.CHAR,Types.VARCHAR,Types.NVARCHAR,Types.LONGVARCHAR -> Role.DIMENSION;
                         default -> null;
                     };
+                    if ("tenant_id".equals(key))
+                        tenant = jdbcType == Types.SMALLINT || jdbcType == Types.INTEGER || jdbcType == Types.BIGINT;
+                    if ("region".equals(key)) region = role == Role.DIMENSION;
+                    if ("channel".equals(key)) channel = role == Role.DIMENSION;
                     if(role==null) continue;
                     if(key.endsWith("_id")) role=Role.ID;
                     fields.add(new Field(key,LABELS.getOrDefault(key,key),role,md.getColumnTypeName(i)));
                 }
-                if(!fields.stream().map(Field::key).toList().containsAll(List.of("tenant_id","region","channel"))) throw SalesPlan.invalid();
+                if (!tenant || !region || !channel) throw SalesPlan.invalid();
                 return fields.stream().filter(f->!List.of("tenant_id","batch_id").contains(f.key())).toList();
             });
         }
@@ -78,17 +126,21 @@ class Warehouse {
 	private final ObjectMapper mapper;
 	private final Settings config;
 	private final Path registry;
+	private final FileSources files;
+	private final DirectConnections direct;
 
-	Warehouse(NamedParameterJdbcTemplate ledger, ObjectMapper mapper, Settings config, Environment env) {
+	Warehouse(NamedParameterJdbcTemplate ledger, ObjectMapper mapper, Settings config, Environment env, FileSources files, DirectConnections direct) {
 		this.ledger = ledger;
 		this.mapper = mapper;
 		this.config = config;
+		this.files = files;
+		this.direct = direct;
 		String path = env.getProperty("dataagent.connections");
 		registry = path == null ? null : Path.of(path);
 		if (config.demo() && registry != null) throw new IllegalArgumentException("演示环境不接入外部连接");
 	}
 
-	private static boolean identifier(String value) {
+	static boolean identifier(String value) {
 		return value != null && value.matches("[a-zA-Z_][a-zA-Z0-9_]{0,62}");
 	}
 
@@ -98,8 +150,9 @@ class Warehouse {
 			var list = java.util.Arrays.stream(mapper.readValue(registry.toFile(), ConnectionSpec[].class)).filter(c -> c.tenant() == tenant).toList();
 			if (list.stream().map(ConnectionSpec::key).distinct().count() != list.size()) throw new IllegalArgumentException();
 			for (var c : list) {
-				if (!identifier(c.key()) || "ledger".equals(c.key()) || c.engine() == Engine.H2 || !identifier(c.schema())
-					|| !c.url().startsWith(c.engine() == Engine.MYSQL ? "jdbc:mysql://" : "jdbc:postgresql://") || c.views().isEmpty()
+				if (!identifier(c.key()) || "ledger".equals(c.key()) || c.key().startsWith(FileSources.PREFIX)
+					|| DirectConnections.isBinding(c.key()) || !identifier(c.schema())
+					|| c.engine() == null || !c.engine().validUrl(c.url()) || c.views() == null || c.views().isEmpty()
 					|| !c.views().stream().allMatch(Warehouse::identifier)) throw new IllegalArgumentException();
 			}
 			return list;
@@ -113,6 +166,8 @@ class Warehouse {
 		list.add(new Binding(tenant, "ledger", config.demo() ? Engine.H2 : Engine.POSTGRESQL, "", List.of("sales_event_v")));
 		for (var spec : connections(tenant))
 			list.add(spec.binding());
+		if (direct != null) list.addAll(direct.bindings(tenant));
+		if (files != null) list.addAll(files.bindings(tenant));
 		return list;
 	}
 
@@ -122,23 +177,90 @@ class Warehouse {
 			if (!"sales_event_v".equals(view)) throw SalesScope.denied();
 			return action.apply(new Table(ledger, view, config.demo() ? Engine.H2 : Engine.POSTGRESQL));
 		}
-		var c = connections(tenant).stream().filter(entry -> entry.key().equals(binding) && entry.views().contains(view)).findFirst()
+		if (FileSources.isBinding(binding) && files != null) return files.use(tenant, binding, view, action);
+		var c = connection(tenant, binding, view);
+		return external(c, false, jdbc -> action.apply(table(c, jdbc, view)));
+	}
+
+	<T> T join(long tenant, String binding, String mainView, String relatedView, BiFunction<Table, Table, T> action) {
+		var c = connection(tenant, binding, mainView);
+		if (!c.views().contains(relatedView)) throw SalesScope.denied();
+		return external(c, true, jdbc -> action.apply(table(c, jdbc, mainView), table(c, jdbc, relatedView)));
+	}
+
+	private ConnectionSpec connection(long tenant, String binding, String view) {
+		if (DirectConnections.isBinding(binding) && direct != null) {
+			var spec = direct.connection(tenant, binding);
+			if (!spec.views().contains(view)) throw SalesScope.denied();
+			return spec;
+		}
+		return connections(tenant).stream().filter(entry -> entry.key().equals(binding) && entry.views().contains(view)).findFirst()
 			.orElseThrow(SalesScope::denied);
-		Properties props = new Properties();
-		props.setProperty("user", c.username());
-		props.setProperty("password", c.password());
-		boolean mysql = c.engine() == Engine.MYSQL;
-		props.setProperty("connectTimeout", mysql ? "4000" : "4");
-		props.setProperty("socketTimeout", mysql ? "18000" : "18");
-		if (!mysql) props.setProperty("readOnlyMode", "always");
-		try (var conn = DriverManager.getConnection(c.url(), props)) {
-			conn.setReadOnly(true);
+	}
+
+	void probe(ConnectionSpec spec) {
+		external(spec, false, jdbc -> {
+			jdbc.queryForObject("SELECT 1", Map.of(), Integer.class);
+			for (String view : spec.views()) table(spec, jdbc, view).fields();
+			return null;
+		});
+	}
+
+	private static Table table(ConnectionSpec spec, NamedParameterJdbcTemplate jdbc, String view) {
+		return new Table(jdbc, spec.engine().quote(spec.schema()) + "." + spec.engine().quote(view), spec.engine());
+	}
+
+	private <T> T external(ConnectionSpec c, boolean joined, Function<NamedParameterJdbcTemplate, T> action) {
+		try (var conn = connect(c)) {
 			var jdbc = new JdbcTemplate(new SingleConnectionDataSource(conn, true));
-			jdbc.setQueryTimeout(15);
-			String q = mysql ? "`" : "\"";
-			return action.apply(new Table(new NamedParameterJdbcTemplate(jdbc), q + c.schema() + q + "." + q + view + q, c.engine()));
-		} catch (java.sql.SQLException | DataAccessException e) {
-			throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+			if (c.engine() != Engine.CLICKHOUSE) jdbc.setQueryTimeout(15);
+			var named = new NamedParameterJdbcTemplate(jdbc);
+			if (!joined || c.engine() != Engine.POSTGRESQL && c.engine() != Engine.MYSQL) return action.apply(named);
+			// 校验键和读数使用同一个只读快照，避免两次查询之间的变更影响结果。
+			conn.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+			conn.setAutoCommit(false);
+			try {
+				return action.apply(named);
+			} finally {
+				conn.rollback();
+			}
+		} catch (SQLException | DataAccessException e) {
+			throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, null, e);
+		}
+	}
+
+	private Connection connect(ConnectionSpec spec) {
+		var props = new Properties();
+		props.setProperty("user", spec.username());
+		props.setProperty("password", spec.password());
+		switch (spec.engine()) {
+			case MYSQL -> {
+				props.setProperty("connectTimeout", "4000");
+				props.setProperty("socketTimeout", "18000");
+			}
+			case POSTGRESQL -> {
+				props.setProperty("connectTimeout", "4");
+				props.setProperty("socketTimeout", "18");
+				props.setProperty("readOnlyMode", "always");
+			}
+			case CLICKHOUSE -> {
+				props.setProperty("connection_timeout", "4000");
+				props.setProperty("socket_timeout", "18000");
+			}
+			default -> { }
+		}
+		try {
+			var conn = DriverManager.getConnection(spec.url(), props);
+			if (spec.engine() == Engine.HIVE || spec.engine() == Engine.CLICKHOUSE) return conn;
+			try {
+				conn.setReadOnly(true);
+				return conn;
+			} catch (SQLException e) {
+				conn.close();
+				throw e;
+			}
+		} catch (SQLException e) {
+			throw new ConnectionUnavailable(e);
 		}
 	}
 }

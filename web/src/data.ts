@@ -1,19 +1,71 @@
 export interface Asset<T> { id: string; revision: number; owner: number; body: T }
-export interface Field { key: string; name: string; role: string; type: string }
-export interface Source { name: string; binding: string }
-export interface Definition { name: string; source: string; view: string; fields: Field[] }
-export interface Dataset { draft?: Definition; published?: Definition; version: number }
+export interface Field { key: string; name: string; role: string; type: string; description?: string }
+export interface Source { name: string; binding: string; purpose?: string; disabled?: boolean }
+export interface Relation { view: string; leftKey: string; rightKey: string; kind: 'LEFT' | 'INNER' }
+export interface Definition {
+  name: string; source: string; view: string; fields: Field[]; grain?: string
+  join?: Relation
+  relatedFields?: Record<string, string>
+}
+export interface Dataset { draft?: Definition; published?: Definition; version: number; submittedBy?: number; retired?: boolean }
+export interface Version { ref: string; name: string; fields: Field[]; legacy: boolean }
+export interface DirectSettings {
+  engine: string; host: string; port: number; database: string; schema: string
+  username: string; tls: boolean; views: string[]
+}
+export interface ConnectionCheck {
+  binding: string; sourceRevision: number; at: string
+  state: 'READY' | 'CONNECTED' | 'BINDING_UNAVAILABLE' | 'DATABASE_UNAVAILABLE' | 'VIEW_UNAVAILABLE' | 'INVALID_SCHEMA'
+}
+interface Change<T> { revision: number; actor: number; action: string; at: string; body: T }
+export interface ConnectionDetail {
+  changes: Change<Source>[]
+  checks: Change<ConnectionCheck>[]
+  file?: { engine: 'CSV' | 'EXCEL'; sheet?: string; rows: number }
+  direct?: DirectSettings
+}
+export interface ModelImpact { metrics: number; studies: number; boards: number; subscriptions: number; policies: number }
+export interface ModelStart { source: string; view: string }
 export interface Policy {
   subject: 'USER' | 'ORG'; member: number; enabled: boolean
   regions: string[]; channels: string[]; metrics: string[]; dimensions: string[]; datasets: string[]
+  modelFields: Record<string, string[]>
 }
 export interface Directory {
-  canProfile: boolean; canManage: boolean; canAuthorize: boolean; canPreview: boolean
+  canProfile: boolean; canManage: boolean; canAuthorize: boolean; canPreview: boolean; canPublish: boolean; canImport: boolean; canDirectConnect: boolean
+  importScope: Pick<Policy, 'regions' | 'channels'>
   bindings: { key: string; engine: string; schema: string; views: string[] }[]
   sources: Asset<Source>[]
   datasets: Asset<Dataset>[]
+  modelDefinitions: Record<string, Definition>
+  versions: Version[]
+  retirable: Record<string, Version[]>
+  checks: Record<string, ConnectionCheck>
   policies: Asset<Policy>[]
   limits: Pick<Policy, 'channels'|'regions'|'dimensions'|'metrics'>
 }
 export interface Preview { fields: Field[]; rows: Record<string, string | null>[] }
+export interface JoinPreview {
+  preview: Preview
+  summary: { mainRows: number; emptyKeys: number; unmatchedRows: number; resultRows: number }
+}
+export const joinLabels: Record<Relation['kind'], string> = { LEFT: '左关联', INNER: '内关联' }
 export const roles: Record<string, string> = { DIMENSION: '维度', MEASURE: '度量', TIME: '时间', ID: '标识' }
+export const sourceTypes = [
+  { label: '文本类数据源', engines: ['EXCEL', 'CSV'] },
+  { label: '关系型数据库', engines: ['MYSQL', 'POSTGRESQL'] },
+  { label: 'SQL on Hadoop', engines: ['HIVE'] },
+  { label: 'OLAP 数据库', engines: ['CLICKHOUSE'] },
+]
+export const engineLabels: Record<string, string> = {
+  H2: '本机演示', EXCEL: 'Excel', CSV: 'CSV', MYSQL: 'MySQL',
+  POSTGRESQL: 'PostgreSQL', HIVE: 'Hive', CLICKHOUSE: 'ClickHouse',
+}
+export const checkLabels: Record<ConnectionCheck['state'], string> = {
+  READY: '连接成功，授权视图与字段检查通过',
+  CONNECTED: '数据库连接成功。填写授权视图后即可保存。',
+  BINDING_UNAVAILABLE: '登记连接不可用',
+  DATABASE_UNAVAILABLE: '无法连接数据库，请检查网络和只读账号',
+  VIEW_UNAVAILABLE: '无法读取登记视图，请检查视图和只读权限',
+  INVALID_SCHEMA: '缺少建模所需的权限字段',
+}

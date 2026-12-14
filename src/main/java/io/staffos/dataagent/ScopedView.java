@@ -18,6 +18,14 @@ record ScopedView(Table table, List<Field> fields, String statement, Map<String,
 	record Profile(int version, long rows, int limit, List<Stats> columns, java.time.Instant checkedAt) {
 	}
 
+	static String scope(String prefix) {
+		return prefix + "tenant_id=:tenant AND " + prefix + "region IN (:regions) AND " + prefix + "channel IN (:channels)";
+	}
+
+	static Map<String, Object> parameters(StaffAccess.Actor actor) {
+		return Map.of("tenant", actor.tenant(), "regions", actor.scope().regions(), "channels", actor.scope().channels());
+	}
+
 	Profile profile(int version) {
 		List<String> aggregates = new ArrayList<>();
 		aggregates.add("COUNT(*)");

@@ -85,11 +85,22 @@ const start = ref('')
 const end = ref('')
 const compare = ref('NONE')
 const result = ref<Result>()
-const datasets = computed(() => directory.value?.datasets.filter((a) => a.body.published) ?? [])
-const fields = (id?: string) => datasets.value.find((a) => a.id === id)?.body.published?.fields ?? []
-const available = computed(() => fields(editor.value?.dataset))
+const datasets = computed(() => directory.value?.datasets.filter((a) =>
+  directory.value?.modelDefinitions[a.id + '@' + a.body.version]) ?? [])
+const fields = (id?: string, version?: number) => directory.value?.modelDefinitions[id + '@' + version]?.fields ?? []
+const available = computed(() => fields(editor.value?.dataset, editor.value?.version))
+const editorModel = computed({
+  get: () => editor.value?.dataset + '@' + editor.value?.version,
+  set: (ref) => {
+    const item = editor.value!
+    const [id, version] = ref.split('@')
+    item.dataset = id
+    item.version = Number(version)
+    item.field = item.filter = item.left = item.right = null
+  },
+})
 const groups = computed(() =>
-  fields(selected.value?.spec.dataset).filter((f) => ['DIMENSION', 'TIME'].includes(f.role)),
+  fields(selected.value?.spec.dataset, selected.value?.spec.version).filter((f) => ['DIMENSION', 'TIME'].includes(f.role)),
 )
 const current = computed(() =>
   (library.value?.current ?? []).filter(
@@ -100,13 +111,14 @@ const current = computed(() =>
   ),
 )
 const choices = computed(() =>
-  library.value?.current.filter((r) => r.spec.dataset === editor.value?.dataset && r.code !== original.value?.id),
+  library.value?.current.filter((r) => r.spec.dataset === editor.value?.dataset
+    && r.spec.version === editor.value?.version && r.code !== original.value?.id),
 )
 const history = computed(() => library.value?.history.filter((r) => r.code === original.value?.id))
 const dependency = (k: string | null) =>
   [...(library.value?.current ?? []), ...(library.value?.history ?? [])].find((r) => key(r) === k)?.spec.name ?? k
 function formula(s: Spec) {
-  const label = (key: string | null) => fields(s.dataset).find((f) => f.key === key)?.name ?? key
+  const label = (key: string | null) => fields(s.dataset, s.version).find((f) => f.key === key)?.name ?? key
   const kind: Record<string, string> = { PAY: '收款', REFUND: '退款' }
   return combined(s.op)
     ? dependency(s.left) + ' ' + ops[s.op] + ' ' + dependency(s.right)
@@ -168,7 +180,7 @@ function edit(a?: Asset<Draft>) {
         dataset: first.id,
         version: first.body.version,
         op: 'SUM',
-        field: fields(first.id).find((f) => f.role === 'MEASURE')?.key ?? null,
+        field: fields(first.id, first.body.version).find((f) => f.role === 'MEASURE')?.key ?? null,
         filter: null,
         equalsValue: null,
         left: null,
@@ -190,7 +202,6 @@ function save(action: string, restore?: number) {
           .split(/[,，]/)
           .map((v) => v.trim())
           .filter(Boolean),
-        version: datasets.value.find((d) => d.id === s.dataset)?.body.version,
         ...(combined(s.op)
           ? { field: null, filter: null, equalsValue: null }
           : { left: null, right: null, equalsValue: s.filter ? s.equalsValue : null }),
@@ -335,7 +346,7 @@ perform(load)
         v-if="inspected"
         :metric="inspected"
         :library="library"
-        :dataset="datasets.find((d) => d.id === inspected?.spec.dataset)?.body.published"
+        :dataset="directory?.modelDefinitions[inspected.spec.dataset + '@' + inspected.spec.version]"
         @close="inspected = undefined"
         @open="inspected = $event"
       />
@@ -416,12 +427,9 @@ perform(load)
             <label>业务口径<input v-model.trim="editor.meaning" maxlength="500" /></label>
             <label>单位<input v-model.trim="editor.unit" /></label>
             <label
-              >数据集<select
-                v-model="editor.dataset"
-                @change="editor.field = editor.filter = editor.left = editor.right = null"
-              >
-                <option v-for="d in datasets" :key="d.id" :value="d.id">
-                  {{ d.body.published?.name }} v{{ d.body.version }}
+              >数据模型<select v-model="editorModel">
+                <option v-for="(def, ref) in directory?.modelDefinitions" :key="ref" :value="ref">
+                  {{ def.name }} v{{ ref.split('@').at(-1) }}
                 </option>
               </select></label
             >

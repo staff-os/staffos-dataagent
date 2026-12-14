@@ -21,7 +21,10 @@ export function fieldChanges(old: Definition | undefined, next: Definition) {
   const changes: string[] = []
   if (!old) return [`首次发布，共 ${next.fields.length} 个字段`]
   if (old.source !== next.source || old.view !== next.view) changes.push('更换来源视图')
+  if (old.join?.view !== next.join?.view || old.join?.kind !== next.join?.kind
+    || old.join?.leftKey !== next.join?.leftKey || old.join?.rightKey !== next.join?.rightKey) changes.push('调整视图关联')
   if (old.name !== next.name) changes.push(`${old.name} → ${next.name}`)
+  if ((old.grain ?? '') !== (next.grain ?? '')) changes.push('调整每行代表的数据')
   for (const field of old.fields) {
     const fresh = next.fields.find((f) => f.key === field.key)
     if (!fresh) changes.push(`移除字段 · ${field.name}`)
@@ -29,6 +32,8 @@ export function fieldChanges(old: Definition | undefined, next: Definition) {
       if (fresh.name !== field.name) changes.push(`${field.name} → ${fresh.name}`)
       if (fresh.type !== field.type) changes.push(`${field.name} · 类型发生变化`)
       if (fresh.role !== field.role) changes.push(`${field.name} · 角色发生变化`)
+      if ((fresh.description ?? '') !== (field.description ?? '')) changes.push(`${field.name} · 说明有更新`)
+      if (old.relatedFields?.[field.key] !== next.relatedFields?.[field.key]) changes.push(`${field.name} · 来源字段变化`)
     }
   }
   for (const fresh of next.fields) {
@@ -42,7 +47,8 @@ export function impact(asset: Asset<Dataset>, releases: Release[], policies: Ass
   const version = asset.body.version
   return {
     metrics: releases.filter((r) => r.spec.dataset === asset.id && r.spec.version === version),
-    policies: policies.filter((p) => p.body.enabled && p.body.datasets.includes(asset.id + '@' + version)),
+    policies: policies.filter((p) => p.body.enabled
+      && (p.body.datasets.includes(asset.id + '@' + version) || p.body.modelFields?.[asset.id + '@' + version])),
   }
 }
 

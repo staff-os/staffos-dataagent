@@ -1,14 +1,18 @@
 package io.staffos.dataagent;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.LinkedHashMap;
 import java.util.ArrayList;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import org.springframework.stereotype.Service;
+import org.springframework.web.server.ResponseStatusException;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.staffos.dataagent.Metadata.Asset;
 import io.staffos.dataagent.StaffAccess.Actor;
 import io.staffos.dataagent.Warehouse.Field;
@@ -17,25 +21,86 @@ import io.staffos.dataagent.Warehouse.Table;
 
 @Service
 class Datasets {
-	record Source(String name, String binding) {
+	record Source(String name, String binding, String purpose, Boolean disabled) {
+		Source {
+			disabled = Boolean.TRUE.equals(disabled);
+		}
 	}
 
-	record Definition(String name, String source, String view, List<Field> fields) {
+	record Definition(String name, String source, String view, List<Field> fields, String grain,
+		@JsonInclude(JsonInclude.Include.NON_NULL) ModelJoin.Relation join,
+		@JsonInclude(JsonInclude.Include.NON_EMPTY) Map<String, String> relatedFields) {
+		Definition {
+			relatedFields = relatedFields == null ? Map.of() : relatedFields;
+		}
+
+		Definition(String name, String source, String view, List<Field> fields, String grain) {
+			this(name, source, view, fields, grain, null, Map.of());
+		}
+
+		Definition withFields(List<Field> visible) {
+			var related = new LinkedHashMap<String, String>();
+			for (Field field : visible) {
+				if (relatedFields.containsKey(field.key())) related.put(field.key(), relatedFields.get(field.key()));
+			}
+			return new Definition(name, source, view, visible, grain, join, related);
+		}
+
+		Definition catalog() {
+			return new Definition(name, source, view, fields, grain);
+		}
 	}
 
-	record Dataset(Definition draft, Definition published, int version) {
+	record Dataset(Definition draft, Definition published, int version, Long submittedBy, Boolean retired) {
+		Dataset {
+			retired = Boolean.TRUE.equals(retired);
+		}
 	}
 
-	record Command(String action, String id, int revision, Source source, Definition dataset, String view) {
+	record Release(String id, int version, Definition definition, boolean legacy, boolean retired) {
+		String ref() {
+			return id + "@" + version;
+		}
+	}
+
+	record Version(String ref, String name, List<Field> fields, boolean legacy) {
+	}
+
+	record Review(String action, String id, int revision, Integer version) {
+	}
+
+	record Impact(long metrics, long studies, long boards, long subscriptions, long policies) {
+	}
+
+	enum CheckState {
+		READY, CONNECTED, BINDING_UNAVAILABLE, DATABASE_UNAVAILABLE, VIEW_UNAVAILABLE, INVALID_SCHEMA
+	}
+
+	record ConnectionCheck(String binding, int sourceRevision, CheckState state, Instant at) {
+	}
+
+	record ConnectionDetail(List<Metadata.Change<Source>> changes, List<Metadata.Change<ConnectionCheck>> checks,
+		FileSources.Snapshot file, DirectConnections.Settings direct) {
+	}
+
+	record Command(String action, String id, int revision, Source source, Definition dataset, String view, DirectConnections.Input direct) {
+		Command(String action, String id, int revision, Source source, Definition dataset, String view) {
+			this(action, id, revision, source, dataset, view, null);
+		}
 	}
 
 	record Preview(List<Field> fields, List<Map<String, Object>> rows) {
+	}
+
+	record JoinPreview(Preview preview, ModelJoin.Summary summary) {
 	}
 
 	private final Metadata meta;
 	private final Warehouse warehouse;
 	private final java.time.Clock clock;
 	private final DataSettings.Settings config;
+	private final FileSources files;
+	private final DirectConnections direct;
 
 	java.time.LocalDate today() {
 		return config.demo() ? weekEnd() : java.time.LocalDate.now(clock);
@@ -46,11 +111,17 @@ class Datasets {
 			: java.time.LocalDate.now(clock).with(java.time.temporal.TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY));
 	}
 
-	Datasets(Metadata meta, Warehouse warehouse, java.time.Clock clock, DataSettings.Settings config) {
+	Datasets(Metadata meta, Warehouse warehouse, java.time.Clock clock, DataSettings.Settings config, FileSources files, DirectConnections direct) {
 		this.clock = clock;
 		this.config = config;
 		this.meta = meta;
 		this.warehouse = warehouse;
+		this.files = files;
+		this.direct = direct;
+	}
+
+	boolean canDirect() {
+		return direct.enabled();
 	}
 
 	static boolean label(String value) {
@@ -59,7 +130,7 @@ class Datasets {
 
 	List<Asset<Source>> sources(long tenant) {
 		var list = new ArrayList<Asset<Source>>();
-		list.add(new Asset<>("ledger", 1, 0, new Source("销售分析库", "ledger")));
+		list.add(new Asset<>("ledger", 1, 0, new Source("销售分析库", "ledger", null, false)));
 		list.addAll(meta.list(tenant, "source", Source.class));
 		return list;
 	}
@@ -69,27 +140,20 @@ class Datasets {
 	}
 
 	private List<Field> fields(long tenant, String binding, String view) {
-		return warehouse.use(tenant, binding, view, Table::fields);
+		var physical = warehouse.use(tenant, binding, view, Table::fields);
+		return FileSources.isBinding(binding) ? files.fields(tenant, binding, physical) : physical;
 	}
 
 	Definition sales(long tenant) {
-		return new Definition("销售入账流水", "ledger", "sales_event_v", fields(tenant, "ledger", "sales_event_v"));
+		return new Definition("销售入账流水", "ledger", "sales_event_v", fields(tenant, "ledger", "sales_event_v"), "一行是一笔入账事件");
 	}
 
-	List<Asset<Dataset>> visible(Actor actor) {
-		var list = new ArrayList<Asset<Dataset>>();
-		boolean admin = actor.steward() && actor.has("data:manage");
-		var sales = sales(actor.tenant());
-		if (admin || allColumns(actor) && actor.datasets().contains("sales@1")) list.add(new Asset<>("sales", 1, 0, new Dataset(sales, sales, 1)));
-		for (var asset : meta.list(actor.tenant(), "dataset", Dataset.class)) {
-			var d = asset.body();
-			if (admin)
-				list.add(asset);
-			else if (d.published() != null && allColumns(actor) && actor.datasets().contains(asset.id() + "@" + d.version())) {
-				list.add(new Asset<>(asset.id(), asset.revision(), 0, new Dataset(null, d.published(), d.version())));
-			}
-		}
-		return list;
+	boolean editor(Actor actor) {
+		return actor.steward() && actor.has("data:manage");
+	}
+
+	boolean reviewer(Actor actor) {
+		return actor.steward() && actor.has("data:publish");
 	}
 
 	static boolean allColumns(Actor actor) {
@@ -97,17 +161,167 @@ class Datasets {
 		return scope.metrics().containsAll(List.of(SalesPlan.Metric.values())) && scope.dimensions().containsAll(List.of(SalesPlan.Dimension.values()));
 	}
 
+	private List<Asset<Dataset>> assets(long tenant) {
+		return meta.list(tenant, "dataset", Dataset.class);
+	}
+
+	private Release legacy(Asset<Dataset> asset) {
+		var d = asset.body();
+		return new Release(asset.id(), d.version(), d.published(), true, false);
+	}
+
+	private Map<String, Release> releases(Actor actor, List<Asset<Dataset>> assets) {
+		var result = new LinkedHashMap<String, Release>();
+		for (var asset : meta.list(actor.tenant(), "dataset-release", Release.class)) result.put(asset.id(), asset.body());
+		for (var asset : assets) {
+			if (asset.body().published() == null) continue;
+			var release = legacy(asset);
+			result.putIfAbsent(release.ref(), release);
+		}
+		if ((editor(actor) || reviewer(actor) || actor.datasets().contains("sales@1")) && allColumns(actor))
+			result.put("sales@1", new Release("sales", 1, sales(actor.tenant()), true, false));
+		return result;
+	}
+
+	private Definition projection(Actor actor, Release release, Map<String, Source> sources) {
+		var definition = release.definition();
+		var source = sources.get(definition.source());
+		if (release.retired() || source == null || source.disabled()) return null;
+		if (release.legacy() && allColumns(actor)
+			&& (editor(actor) || reviewer(actor) || actor.datasets().contains(release.ref()))) return definition;
+		if (!release.legacy() && (editor(actor) || reviewer(actor))) return definition;
+		var keys = actor.modelFields().get(release.ref());
+		if (keys == null) return null;
+		var fields = definition.fields().stream().filter(f -> keys.contains(f.key())).toList();
+		return fields.isEmpty() ? null : definition.withFields(fields);
+	}
+
+	Map<String, Definition> authorized(Actor actor) {
+		var sources = sources(actor.tenant()).stream().collect(Collectors.toMap(Asset::id, Asset::body));
+		var result = new LinkedHashMap<String, Definition>();
+		releases(actor, assets(actor.tenant())).forEach((ref, release) -> {
+			var definition = projection(actor, release, sources);
+			if (definition != null) result.put(ref, editor(actor) || reviewer(actor) ? definition : definition.catalog());
+		});
+		return result;
+	}
+
+	List<Asset<Dataset>> visible(Actor actor) {
+		var assets = assets(actor.tenant());
+		var available = releases(actor, assets);
+		boolean manage = editor(actor) || reviewer(actor);
+		var sources = sources(actor.tenant()).stream().collect(Collectors.toMap(Asset::id, Asset::body));
+		var list = new ArrayList<Asset<Dataset>>();
+		var sales = available.remove("sales@1");
+		if (sales != null && (manage || projection(actor, sales, sources) != null))
+			list.add(new Asset<>("sales", 1, 0, new Dataset(null, sales.definition(), 1, null, false)));
+		if (manage) {
+			list.addAll(assets);
+		} else {
+			var latest = new LinkedHashMap<String, Release>();
+			for (var release : available.values()) {
+				var definition = projection(actor, release, sources);
+				if (definition == null) continue;
+				var visible = new Release(release.id(), release.version(), definition.catalog(), release.legacy(), false);
+				latest.merge(visible.id(), visible, (a, b) -> a.version() > b.version() ? a : b);
+			}
+			for (var item : latest.values())
+				list.add(new Asset<>(item.id(), item.version(), 0, new Dataset(null, item.definition(), item.version(), null, false)));
+		}
+		return list;
+	}
+
+	List<Version> grantable(Actor actor) {
+		var sources = sources(actor.tenant()).stream().collect(Collectors.toMap(Asset::id, Asset::body));
+		var result = new ArrayList<Version>();
+		for (var release : releases(actor, assets(actor.tenant())).values()) {
+			var definition = projection(actor, release, sources);
+			if (definition != null) result.add(new Version(release.ref(), definition.name(), definition.fields(), release.legacy()));
+		}
+		return result;
+	}
+
+	Map<String, List<Version>> retirable(Actor actor) {
+		return releases(actor, assets(actor.tenant())).values().stream()
+			.filter(r -> !r.retired() && !"sales".equals(r.id()))
+			.collect(Collectors.groupingBy(Release::id, Collectors.mapping(
+				r -> new Version(r.ref(), r.definition().name(), List.of(), r.legacy()), Collectors.toList())));
+	}
+
 	Definition published(Actor actor, String id, int version) {
-		if (!allColumns(actor)) throw SalesScope.denied();
-		var dataset = visible(actor).stream().filter(a -> a.id().equals(id)).findFirst().orElseThrow(SalesScope::denied).body();
-		if (dataset.published() == null) throw SalesScope.denied();
-		if (dataset.version() != version) throw Metadata.conflict();
-		return dataset.published();
+		if (id == null || version < 1) throw SalesPlan.invalid();
+		Release release;
+		if ("sales".equals(id)) {
+			if (version != 1) throw Metadata.conflict();
+			if (!allColumns(actor) || !editor(actor) && !reviewer(actor) && !actor.datasets().contains("sales@1"))
+				throw SalesScope.denied();
+			return sales(actor.tenant());
+		}
+		var stored = meta.find(actor.tenant(), "dataset-release", id + "@" + version, Release.class);
+		if (stored.isPresent()) {
+			release = stored.get().body();
+		} else {
+			var item = meta.require(actor.tenant(), "dataset", id, Dataset.class);
+			if (item.body().published() == null) throw SalesScope.denied();
+			release = legacy(item);
+			if (release.version() != version) {
+				if (editor(actor) || reviewer(actor)) throw Metadata.conflict();
+				throw SalesScope.denied();
+			}
+		}
+		var source = source(actor.tenant(), release.definition().source());
+		var definition = projection(actor, release, Map.of(release.definition().source(), source));
+		if (definition == null) throw SalesScope.denied();
+		return definition;
 	}
 
 	<T> T use(long tenant, Definition definition, Function<Table, T> action) {
 		Source source = source(tenant, definition.source());
-		return warehouse.use(tenant, source.binding(), definition.view(), action);
+		if (source.disabled()) throw SalesScope.denied();
+		return warehouse.use(tenant, source.binding(), definition.view(), table -> {
+			if (!"ledger".equals(source.binding())) {
+				var types = table.fields().stream().collect(Collectors.toMap(Field::key, Field::type));
+				if (definition.fields().stream().anyMatch(f -> !f.type().equals(types.get(f.key())))) throw Metadata.conflict();
+			}
+			return action.apply(table);
+		});
+	}
+
+	<T> T use(Actor actor, Definition definition, Function<Table, T> action) {
+		if (definition.join() == null) return use(actor.tenant(), definition, action);
+		return withJoin(actor.tenant(), definition, join -> {
+			checkShape(definition, join);
+			var params = ScopedView.parameters(actor);
+			join.requireUnique(params, true);
+			return action.apply(join.table());
+		});
+	}
+
+	private <T> T withJoin(long tenant, Definition definition, Function<ModelJoin, T> action) {
+		var relation = definition.join();
+		if (relation.view() == null || relation.leftKey() == null || relation.rightKey() == null
+			|| relation.kind() == null || relation.view().equals(definition.view())) throw SalesPlan.invalid();
+		var source = source(tenant, definition.source());
+		if (source.disabled()) throw SalesScope.denied();
+		if ("ledger".equals(source.binding()) || FileSources.isBinding(source.binding())) throw SalesPlan.invalid();
+		T result = warehouse.join(tenant, source.binding(), definition.view(), relation.view(),
+			(main, related) -> action.apply(new ModelJoin(main, related, definition)));
+		if (!source.equals(source(tenant, definition.source()))) throw Metadata.conflict();
+		return result;
+	}
+
+	private static void checkShape(Definition definition, ModelJoin join) {
+		Map<String, Field> available;
+		try {
+			available = join.available();
+		} catch (ResponseStatusException e) {
+			if (e.getStatusCode().value() == 400) throw Metadata.conflict();
+			throw e;
+		}
+		for (var field : definition.fields()) {
+			var physical = available.get(field.key());
+			if (physical == null || !field.type().equals(physical.type())) throw Metadata.conflict();
+		}
 	}
 
 	// 销售周报与数据中心共享受控的数据源和视图映射。
@@ -115,81 +329,283 @@ class Datasets {
 		return use(tenant, sales(tenant), action);
 	}
 
-	private Definition validate(long tenant, Definition d) {
-		if (d == null || !label(d.name()) || d.fields() == null || d.fields().isEmpty() || d.fields().size() > 64) throw SalesPlan.invalid();
-		var available = fields(tenant, source(tenant, d.source()).binding(), d.view()).stream().collect(Collectors.toMap(Field::key, f -> f));
-		if (d.fields().stream().anyMatch(java.util.Objects::isNull)) throw SalesPlan.invalid();
-		if (d.fields().stream().map(Field::key).distinct().count() != d.fields().size()
-			|| d.fields().stream().map(Field::name).distinct().count() != d.fields().size()) throw SalesPlan.invalid();
-		for (var f : d.fields()) {
-			Field ref = available.get(f.key());
-			if (ref == null || !label(f.name()) || f.role() == null || !ref.type().equals(f.type())
-				|| (f.role() == Role.MEASURE || f.role() == Role.TIME) && ref.role() != f.role()) throw SalesPlan.invalid();
+	private Definition validate(long tenant, Definition d, boolean publishing) {
+		checkDefinition(d);
+		var source = source(tenant, d.source());
+		if (source.disabled()) throw SalesScope.denied();
+		if (d.join() == null) {
+			checkFields(d, fields(tenant, source.binding(), d.view()).stream().collect(Collectors.toMap(Field::key, Function.identity())));
+		} else {
+			withJoin(tenant, d, join -> {
+				checkFields(d, join.available());
+				if (publishing) join.requireUnique(Map.of("tenant", tenant), false);
+				return d;
+			});
 		}
 		return d;
 	}
 
-	Object manage(Actor actor,Command c){
-        actor.manage("data:manage");
-        meta.lockCatalog(actor.tenant());
-        long tenant=actor.tenant();
-        if(c.action()==null || c.revision()<0) throw SalesPlan.invalid();
-        return switch(c.action()){
-            case "inspect" -> fields(tenant,source(tenant,c.id()).binding(),c.view());
-            case "test","source" -> {
-                var item=c.source();
-                if(item==null || !label(item.name())) throw SalesPlan.invalid();
-                var binding=warehouse.bindings(tenant).stream().filter(b->b.key().equals(item.binding())).findFirst().orElseThrow(SalesScope::denied);
-                for(String view:binding.views()) fields(tenant,item.binding(),view);
-                if("test".equals(c.action())) yield binding;
-                if(c.id()!=null && !meta.require(tenant,"source",c.id(),Source.class).body().binding().equals(item.binding())) ensureUnused(tenant,c.id());
-                yield meta.save(actor,"source",c.id(),c.revision(),item);
-            }
-            case "deleteSource" -> {
-                meta.require(tenant,"source",c.id(),Source.class);
-                ensureUnused(tenant,c.id());
-                meta.save(actor,"source",c.id(),c.revision(),null);
-                yield Map.of("deleted",true);
-            }
-            case "save","publish" -> {
-                var body=validate(tenant,c.dataset());
-                var old=c.id()==null?new Dataset(null,null,0):meta.require(tenant,"dataset",c.id(),Dataset.class).body();
-                boolean publish="publish".equals(c.action());
-                yield meta.save(actor,"dataset",c.id(),c.revision(),
-                    new Dataset(body,publish?body:old.published(),old.version()+(publish?1:0)));
-            }
-            case "deleteDraft" -> {
-                var item=meta.require(tenant,"dataset",c.id(),Dataset.class);
-                if(item.body().published()!=null) throw Metadata.conflict();
-                meta.save(actor,"dataset",c.id(),c.revision(),null);
-                yield Map.of("deleted",true);
-            }
-            default -> throw SalesPlan.invalid();
-        };
-    }
+	private static void checkDefinition(Definition d) {
+		if (d == null || !label(d.name()) || d.view() == null || d.fields() == null || d.fields().isEmpty()
+			|| d.fields().size() > 64 || d.grain() != null && !label(d.grain())
+			|| d.fields().stream().anyMatch(f -> f == null || f.key() == null)) throw SalesPlan.invalid();
+		var keys = d.fields().stream().map(Field::key).collect(Collectors.toSet());
+		if (keys.size() != d.fields().size() || !keys.containsAll(d.relatedFields().keySet())
+			|| d.join() == null && !d.relatedFields().isEmpty()
+			|| d.fields().stream().map(Field::name).distinct().count() != d.fields().size()) throw SalesPlan.invalid();
+	}
+
+	private static void checkFields(Definition d, Map<String, Field> available) {
+		for (var f : d.fields()) {
+			Field ref = available.get(f.key());
+			if (ref == null || !label(f.name()) || f.role() == null || !ref.type().equals(f.type())
+				|| (f.role() == Role.MEASURE || f.role() == Role.TIME) && ref.role() != f.role()
+				|| f.description() != null && (f.description().length() > 240 || f.description().chars().anyMatch(Character::isISOControl)))
+				throw SalesPlan.invalid();
+		}
+	}
+
+	Object manage(Actor actor, Command command) {
+		actor.manage("data:manage");
+		if (command.action() == null || command.revision() < 0) throw SalesPlan.invalid();
+		long tenant = actor.tenant();
+		if ("previewJoin".equals(command.action())) return draftPreview(actor, command.dataset());
+		if ("testDirect".equals(command.action())) return updateDirect(actor, command, false);
+		if ("inspect".equals(command.action())) {
+			var source = source(tenant, command.id());
+			if (source.disabled()) throw SalesScope.denied();
+			return fields(tenant, source.binding(), command.view());
+		}
+		if ("connection".equals(command.action())) {
+			var source = source(tenant, command.id());
+			return new ConnectionDetail(meta.changes(tenant, "source", command.id(), Source.class),
+				meta.changes(tenant, "source-check", command.id(), ConnectionCheck.class),
+				FileSources.isBinding(source.binding()) ? files.snapshot(tenant, source.binding()) : null,
+				DirectConnections.isBinding(source.binding()) ? direct.settings(tenant, source.binding()) : null);
+		}
+		meta.lockCatalog(tenant);
+		return switch (command.action()) {
+			case "test", "source" -> updateSource(actor, command);
+			case "saveDirect" -> updateDirect(actor, command, true);
+			case "disableSource", "enableSource" -> {
+				var stored = meta.require(tenant, "source", command.id(), Source.class);
+				var item = stored.body();
+				boolean disabled = "disableSource".equals(command.action());
+				if (item.disabled() == disabled) throw Metadata.conflict();
+				var check = disabled ? null : check(tenant, item.binding(), stored.revision() + 1);
+				if (check != null && check.state() != CheckState.READY)
+					throw new ResponseStatusException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE);
+				var saved = meta.save(actor, "source", stored.id(), command.revision(), new Source(item.name(), item.binding(), item.purpose(), disabled));
+				if (check != null) recordCheck(actor, saved.id(), check);
+				yield saved;
+			}
+			case "deleteSource" -> {
+				var stored = meta.require(tenant, "source", command.id(), Source.class);
+				ensureUnused(tenant, command.id());
+				meta.save(actor, "source", command.id(), command.revision(), null);
+				if (FileSources.isBinding(stored.body().binding())) files.delete(actor, stored.body().binding());
+				if (DirectConnections.isBinding(stored.body().binding())) direct.delete(tenant, stored.body().binding());
+				yield Map.of("deleted", true);
+			}
+			case "save", "submit" -> {
+				boolean submit = "submit".equals(command.action());
+				var body = validate(tenant, command.dataset(), submit);
+				var old = command.id() == null ? new Dataset(null, null, 0, null, false)
+					: meta.require(tenant, "dataset", command.id(), Dataset.class).body();
+				if (submit && !label(body.grain())) throw SalesPlan.invalid();
+				yield meta.save(actor, "dataset", command.id(), command.revision(),
+					new Dataset(body, old.published(), old.version(), submit ? actor.uid() : null, old.retired()));
+			}
+			case "deleteDraft" -> {
+				var item = meta.require(tenant, "dataset", command.id(), Dataset.class);
+				if (item.body().published() != null) throw Metadata.conflict();
+				meta.save(actor, "dataset", command.id(), command.revision(), null);
+				yield Map.of("deleted", true);
+			}
+			default -> throw SalesPlan.invalid();
+		};
+	}
+
+	private Object updateSource(Actor actor, Command command) {
+		var input = command.source();
+		if (input == null || !label(input.name()) || input.binding() == null
+			|| input.purpose() != null && !label(input.purpose())) throw SalesPlan.invalid();
+		long tenant = actor.tenant();
+		var stored = command.id() == null || "ledger".equals(command.id()) ? null : meta.require(tenant, "source", command.id(), Source.class);
+		if (DirectConnections.isBinding(input.binding()) || stored != null && DirectConnections.isBinding(stored.body().binding())) {
+			if (!"test".equals(command.action()) || stored == null || !stored.body().binding().equals(input.binding()))
+				throw SalesScope.denied();
+		}
+		if ((FileSources.isBinding(input.binding()) || stored != null && FileSources.isBinding(stored.body().binding()))
+			&& (stored == null || !stored.body().binding().equals(input.binding()))) throw SalesScope.denied();
+		var result = check(tenant, input.binding(), stored == null ? 0 : stored.revision());
+		if ("test".equals(command.action())) {
+			if (stored != null && stored.body().binding().equals(input.binding())) recordCheck(actor, stored.id(), result);
+			if ("ledger".equals(command.id()) && "ledger".equals(input.binding())) recordCheck(actor, "ledger", new ConnectionCheck("ledger", 1, result.state(), result.at()));
+			return result;
+		}
+		if ("ledger".equals(command.id())) throw SalesScope.denied();
+		if (stored != null && !stored.body().binding().equals(input.binding())) ensureUnused(tenant, stored.id());
+		if (result.state() == CheckState.INVALID_SCHEMA) throw SalesPlan.invalid();
+		if (result.state() == CheckState.BINDING_UNAVAILABLE) throw SalesScope.denied();
+		if (result.state() != CheckState.READY) throw new ResponseStatusException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE);
+		var source = new Source(input.name(), input.binding(), input.purpose(), stored != null && stored.body().disabled());
+		var saved = meta.save(actor, "source", command.id(), command.revision(), source);
+		recordCheck(actor, saved.id(), new ConnectionCheck(source.binding(), saved.revision(), result.state(), result.at()));
+		return saved;
+	}
+
+	private Object updateDirect(Actor actor, Command command, boolean save) {
+		long tenant = actor.tenant();
+		var stored = command.id() == null ? null : meta.require(tenant, "source", command.id(), Source.class);
+		String binding = stored == null ? null : stored.body().binding();
+		if (stored != null && !DirectConnections.isBinding(binding)) throw SalesScope.denied();
+		var prepared = direct.prepare(tenant, binding, command.direct(), save);
+		if (save) {
+			var input = command.source();
+			if (input == null || !label(input.name()) || input.binding() != null
+				|| input.purpose() != null && !label(input.purpose())) throw SalesPlan.invalid();
+			if (stored != null && !prepared.settings().sameData(direct.settings(tenant, binding))) ensureUnused(tenant, stored.id());
+		}
+		CheckState state;
+		try {
+			warehouse.probe(prepared.spec());
+			state = prepared.spec().views().isEmpty() ? CheckState.CONNECTED : CheckState.READY;
+		} catch (Warehouse.ConnectionUnavailable e) {
+			state = CheckState.DATABASE_UNAVAILABLE;
+		} catch (ResponseStatusException e) {
+			state = e.getStatusCode().value() == 400 ? CheckState.INVALID_SCHEMA : CheckState.VIEW_UNAVAILABLE;
+		}
+		if (!save) return new ConnectionCheck(binding, command.revision(), state, Instant.now(clock));
+		if (state == CheckState.INVALID_SCHEMA) throw SalesPlan.invalid();
+		if (state != CheckState.READY) throw new ResponseStatusException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE);
+		direct.save(actor, prepared, stored != null);
+		var input = command.source();
+		var source = new Source(input.name(), prepared.spec().key(), input.purpose(), stored != null && stored.body().disabled());
+		var saved = meta.save(actor, "source", command.id(), command.revision(), source);
+		recordCheck(actor, saved.id(), new ConnectionCheck(source.binding(), saved.revision(), state, Instant.now(clock)));
+		return saved;
+	}
+
+	Asset<Source> registerFile(Actor actor, FileSources.Staged staged, String name) {
+		meta.lockCatalog(actor.tenant());
+		files.register(actor, staged);
+		var source = meta.save(actor, "source", null, 0, new Source(name, staged.key(), null, false));
+		recordCheck(actor, source.id(), new ConnectionCheck(staged.key(), source.revision(), CheckState.READY, Instant.now(clock)));
+		return source;
+	}
+
+	private ConnectionCheck check(long tenant, String key, int revision) {
+		var state = CheckState.READY;
+		try {
+			var binding = warehouse.bindings(tenant).stream().filter(item -> item.key().equals(key)).findFirst().orElse(null);
+			if (binding == null) {
+				state = CheckState.BINDING_UNAVAILABLE;
+			} else {
+				for (String view : binding.views()) fields(tenant, key, view);
+			}
+		} catch (Warehouse.ConnectionUnavailable e) {
+			state = CheckState.DATABASE_UNAVAILABLE;
+		} catch (ResponseStatusException e) {
+			state = e.getStatusCode().value() == 400 ? CheckState.INVALID_SCHEMA : CheckState.VIEW_UNAVAILABLE;
+		}
+		return new ConnectionCheck(key, revision, state, Instant.now(clock));
+	}
+
+	private void recordCheck(Actor actor, String id, ConnectionCheck check) {
+		var previous = meta.find(actor.tenant(), "source-check", id, ConnectionCheck.class);
+		meta.save(actor, "source-check", id, previous.map(Asset::revision).orElse(0), check);
+	}
+
+	Map<String, ConnectionCheck> checks(Actor actor) {
+		return meta.list(actor.tenant(), "source-check", ConnectionCheck.class).stream().collect(Collectors.toMap(Asset::id, Asset::body));
+	}
+
+	Impact impact(Actor actor, Review command) {
+		actor.manage("data:publish");
+		var item = meta.require(actor.tenant(), "dataset", command.id(), Dataset.class);
+		if (item.revision() != command.revision()) throw Metadata.conflict();
+		int version = command.version() == null ? item.body().version() : command.version();
+		if (version < 1 || version > item.body().version()) throw SalesPlan.invalid();
+		if (version != item.body().version() && meta.find(actor.tenant(), "dataset-release", item.id() + "@" + version, Release.class).isEmpty())
+			throw Metadata.conflict();
+		long tenant = actor.tenant();
+		var ref = item.id() + "@" + version;
+		Set<String> metrics = meta.list(tenant, "release", Semantics.Release.class).stream().map(Asset::body)
+			.filter(r -> item.id().equals(r.spec().dataset()) && version == r.spec().version())
+			.map(Semantics.Release::key).collect(Collectors.toSet());
+		long studies = meta.list(tenant, "study", Studies.Notebook.class).stream().map(Asset::body)
+			.filter(s -> s.steps().stream().anyMatch(step -> metrics.contains(step.query().metric()))).count();
+		long boards = meta.list(tenant, "board", Boards.Board.class).stream().map(Asset::body)
+			.filter(b -> b.tiles().stream().anyMatch(tile -> metrics.contains(tile.metric()))).count();
+		long subscriptions = meta.list(tenant, "subscription", Reports.Subscription.class).stream().map(Asset::body)
+			.filter(s -> metrics.contains(s.template().metric())).count();
+		long policies = meta.list(tenant, "policy", StaffAccess.Policy.class).stream().map(Asset::body)
+			.filter(p -> p.enabled() && (p.datasets().contains(ref) || p.modelFields().containsKey(ref))).count();
+		return new Impact(metrics.size(), studies, boards, subscriptions, policies);
+	}
+
+	Asset<Dataset> review(Actor actor, Review command) {
+		actor.manage("data:publish");
+		if (command.action() == null || command.id() == null || command.revision() < 1) throw SalesPlan.invalid();
+		long tenant = actor.tenant();
+		meta.lockCatalog(tenant);
+		var item = meta.require(tenant, "dataset", command.id(), Dataset.class);
+		var current = item.body();
+		if (item.revision() != command.revision()) throw Metadata.conflict();
+		if ("retire".equals(command.action())) {
+			if (command.version() == null || command.version() < 1) throw SalesPlan.invalid();
+			var release = meta.find(tenant, "dataset-release", item.id() + "@" + command.version(), Release.class);
+			var previous = release.map(Asset::body).orElseGet(() -> legacy(item));
+			if (previous.version() != command.version() || previous.definition() == null || previous.retired()) throw Metadata.conflict();
+			meta.save(actor, "dataset-release", previous.ref(), release.map(Asset::revision).orElse(0),
+				new Release(previous.id(), previous.version(), previous.definition(), previous.legacy(), true));
+			return meta.save(actor, "dataset", item.id(), item.revision(),
+				new Dataset(current.draft(), current.published(), current.version(), current.submittedBy(), current.retired() || previous.version() == current.version()));
+		}
+		if (current.submittedBy() == null) throw Metadata.conflict();
+		if (!config.demo() && current.submittedBy() == actor.uid()) throw SalesScope.denied();
+		if ("reject".equals(command.action())) {
+			return meta.save(actor, "dataset", item.id(), item.revision(),
+				new Dataset(current.draft(), current.published(), current.version(), null, current.retired()));
+		}
+		if (!"approve".equals(command.action())) throw SalesPlan.invalid();
+		var approved = validate(tenant, current.draft(), true);
+		if (current.published() != null) {
+			var previous = legacy(item);
+			if (meta.find(tenant, "dataset-release", previous.ref(), Release.class).isEmpty())
+				meta.save(actor, "dataset-release", previous.ref(), 0, previous);
+		}
+		var release = new Release(item.id(), current.version() + 1, approved, false, false);
+		meta.save(actor, "dataset-release", release.ref(), 0, release);
+		return meta.save(actor, "dataset", item.id(), item.revision(), new Dataset(approved, approved, release.version(), null, false));
+	}
 
 	private void ensureUnused(long tenant, String id) {
-		if (meta.list(tenant, "dataset", Dataset.class).stream().map(Asset::body)
-			.anyMatch(d -> id.equals(d.draft().source()) || d.published() != null && id.equals(d.published().source()))) throw Metadata.conflict();
+		if (assets(tenant).stream().map(Asset::body)
+			.anyMatch(d -> id.equals(d.draft().source()) || d.published() != null && !d.retired() && id.equals(d.published().source()))
+			|| meta.list(tenant, "dataset-release", Release.class).stream().map(Asset::body)
+				.anyMatch(r -> !r.retired() && id.equals(r.definition().source()))) throw Metadata.conflict();
 	}
 
 	private <T> T inspect(Actor actor, String id, int version, Function<ScopedView, T> read) {
 		actor.require("data:preview");
 		var d = published(actor, id, version);
-		var scope = actor.scope();
-		return use(actor.tenant(), d, table -> {
-			var selected = d.fields().stream().map(f -> table.quote(f.key())).collect(Collectors.joining(","));
-			String where = " WHERE tenant_id=:tenant AND region IN (:regions) AND channel IN (:channels)";
-			var params = new java.util.HashMap<String, Object>(Map.of("tenant", actor.tenant(), "regions", scope.regions(), "channels", scope.channels()));
-			if ("ledger".equals(source(actor.tenant(), d.source()).binding())) {
-				where += " AND batch_id=(SELECT batch_id FROM sales_batch_v WHERE tenant_id=:tenant AND complete=TRUE AND start_day=:start AND end_exclusive=:end)";
-				var end = weekEnd();
-				params.put("start", end.minusWeeks(2));
-				params.put("end", end);
-			}
-			String statement = "SELECT " + selected + " FROM " + table.name() + where;
-			return read.apply(new ScopedView(table, d.fields(), statement, params));
-		});
+		return use(actor, d, table -> read.apply(scoped(actor, d, table)));
+	}
+
+	private ScopedView scoped(Actor actor, Definition d, Table table) {
+		var selected = d.fields().stream().map(f -> table.quote(f.key())).collect(Collectors.joining(","));
+		String where = " WHERE " + ScopedView.scope("");
+		var params = new java.util.HashMap<>(ScopedView.parameters(actor));
+		if ("ledger".equals(source(actor.tenant(), d.source()).binding())) {
+			where += " AND batch_id=(SELECT batch_id FROM sales_batch_v WHERE tenant_id=:tenant AND complete=TRUE AND start_day=:start AND end_exclusive=:end)";
+			var end = weekEnd();
+			params.put("start", end.minusWeeks(2));
+			params.put("end", end);
+		}
+		String statement = "SELECT " + selected + " FROM " + table.name() + where;
+		return new ScopedView(table, d.fields(), statement, params);
 	}
 
 	ScopedView.Profile profile(Actor actor, String id, int version) {
@@ -198,17 +614,32 @@ class Datasets {
 	}
 
 	Preview preview(Actor actor, String id, int version) {
-		return inspect(actor, id, version, view -> {
-			var rows = view.table().jdbc().query(view.statement() + " LIMIT 20", view.parameters(), (rs, index) -> {
-				Map<String, Object> row = new LinkedHashMap<>();
-				int pos = 1;
-				for (Field f : view.fields()) {
-					String value = rs.getString(pos++);
-					row.put(f.key(), value != null && value.length() > 200 ? value.substring(0, 200) : value);
-				}
-				return row;
-			});
-			return new Preview(view.fields(), rows);
+		return inspect(actor, id, version, Datasets::sample);
+	}
+
+	private JoinPreview draftPreview(Actor actor, Definition d) {
+		actor.require("data:preview");
+		checkDefinition(d);
+		if (d.join() == null) throw SalesPlan.invalid();
+		return withJoin(actor.tenant(), d, join -> {
+			// 校验后的预览与计数共享同一条数据库连接。
+			checkFields(d, join.available());
+			var params = ScopedView.parameters(actor);
+			join.requireUnique(params, true);
+			return new JoinPreview(sample(scoped(actor, d, join.table())), join.summary(params));
 		});
+	}
+
+	private static Preview sample(ScopedView view) {
+		var rows = view.table().jdbc().query(view.statement() + " LIMIT 20", view.parameters(), (rs, index) -> {
+			Map<String, Object> row = new LinkedHashMap<>();
+			int pos = 1;
+			for (Field f : view.fields()) {
+				String value = rs.getString(pos++);
+				row.put(f.key(), value != null && value.length() > 200 ? value.substring(0, 200) : value);
+			}
+			return row;
+		});
+		return new Preview(view.fields(), rows);
 	}
 }

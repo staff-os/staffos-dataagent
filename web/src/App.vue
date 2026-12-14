@@ -81,8 +81,8 @@ const sections = {
   boards: '仪表板',
   reports: '智能报告',
   spaces: '项目空间',
-  sources: '数据源',
-  datasets: '数据集',
+  sources: '数据连接',
+  datasets: '数据模型',
   metrics: '指标中心',
   access: '数据权限',
   operations: '运行管理',
@@ -101,6 +101,7 @@ const visible = computed(() => ({
   operations: info.value?.operations,
 }))
 function navigate(key: keyof typeof sections) {
+  modelStart.value = undefined
   sourceDataset.value = ''
   boardId.value = ''
   seed.value = undefined
@@ -108,6 +109,11 @@ function navigate(key: keyof typeof sections) {
   section.value = key
   if (key === 'sales' && !data.value) load()
   notifyPortal('ROUTE_SYNC', { path: '/' + key, title: sections[key] })
+}
+const modelStart = ref<import('./data').ModelStart>()
+function createModel(input: import('./data').ModelStart) {
+  navigate('datasets')
+  modelStart.value = input
 }
 const data = ref<Analysis>()
 const plan = computed(() => data.value?.plan ?? initial.value)
@@ -310,7 +316,9 @@ init()
     />
     <DataCenter
       :metrics="!!info?.metricsCenter"
+      :model-start="modelStart"
       @metrics="relatedMetrics"
+      @create-model="createModel"
       v-else-if="section !== 'sales' && info?.dataCenter"
       :key="section"
       :section="section"

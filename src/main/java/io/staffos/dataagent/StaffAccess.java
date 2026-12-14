@@ -7,6 +7,7 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.List;
+import java.util.Map;
 import io.staffos.dataagent.SalesPlan.Metric;
 import io.staffos.dataagent.SalesPlan.Dimension;
 
@@ -26,7 +27,7 @@ import tools.jackson.databind.ObjectMapper;
 @Component
 class StaffAccess {
 	private static final Set<String> DEMO_FEATURES = Set.of(
-		"analytics:data:read", "analytics:data:manage", "analytics:data:preview", "analytics:data:profile", "analytics:study:read", "analytics:study:run", "analytics:study:edit", "analytics:access:manage",
+		"analytics:data:read", "analytics:data:manage", "analytics:data:import", "analytics:data:publish", "analytics:data:preview", "analytics:data:profile", "analytics:study:read", "analytics:study:run", "analytics:study:edit", "analytics:access:manage",
 		"analytics:metric:read", "analytics:metric:edit", "analytics:metric:publish", "analytics:explore:run",
 		"analytics:chat:history", "analytics:chat:plan", "analytics:run:rate",
 		"analytics:board:read", "analytics:board:render", "analytics:board:edit",
@@ -48,7 +49,11 @@ class StaffAccess {
 		this.mapper = mapper;
 	}
 
-	record Actor(SalesScope scope, Long org, Set<String> codes, List<String> datasets, boolean steward) {
+	record Actor(SalesScope scope, Long org, Set<String> codes, List<String> datasets, boolean steward, Map<String, List<String>> modelFields) {
+		Actor(SalesScope scope, Long org, Set<String> codes, List<String> datasets, boolean steward) {
+			this(scope, org, codes, datasets, steward, Map.of());
+		}
+
 		boolean has(String code) {
 			return codes.contains("analytics:" + code);
 		}
@@ -76,7 +81,11 @@ class StaffAccess {
 	}
 
 	record Policy(Subject subject, long member, boolean enabled, List<String> regions, List<String> channels,
-		List<Metric> metrics, List<Dimension> dimensions, List<String> datasets) {
+		List<Metric> metrics, List<Dimension> dimensions, List<String> datasets, Map<String, List<String>> modelFields) {
+		Policy {
+			if (modelFields == null) modelFields = Map.of();
+		}
+
 		String id() {
 			return subject + "-" + member;
 		}
@@ -157,7 +166,8 @@ class StaffAccess {
 			var policy = meta.find(tenant, "policy", "USER-" + uid, Policy.class);
 			if (policy.isEmpty() && org != null) policy = meta.find(tenant, "policy", "ORG-" + org, Policy.class);
 			var scope = policy.orElseThrow(SalesScope::denied).body().resolve(tenant, uid, query, render, ask);
-			return new Actor(scope, org, Set.copyOf(codes), List.copyOf(policy.get().body().datasets()), false);
+			var body = policy.get().body();
+			return new Actor(scope, org, Set.copyOf(codes), List.copyOf(body.datasets()), false, body.modelFields());
 		} catch (ResponseStatusException e) {
 			throw e;
 		} catch (RuntimeException e) {

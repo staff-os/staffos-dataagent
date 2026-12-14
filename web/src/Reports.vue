@@ -63,7 +63,7 @@ const form = ref<Template>({
 })
 const selected = computed(() => lib.value?.current.find((m) => key(m) === form.value.metric))
 const fields = computed(
-  () => directory.value?.datasets.find((d) => d.id === selected.value?.spec.dataset)?.body.published?.fields ?? [],
+  () => directory.value?.modelDefinitions[selected.value?.spec.dataset + '@' + selected.value?.spec.version]?.fields ?? [],
 )
 const dates = computed(() => fields.value.filter((f) => f.role === 'TIME'))
 const dims = computed(() => fields.value.filter((f) => f.role === 'DIMENSION'))

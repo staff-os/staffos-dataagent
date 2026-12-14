@@ -97,6 +97,7 @@ async function inspect() {
             <td>
               <b>{{ field.name }}</b
               ><small>{{ field.key }}</small>
+              <small v-if="field.description">{{ field.description }}</small>
             </td>
             <td>{{ field.type }}</td>
             <td>{{ roles[field.role] }}</td>

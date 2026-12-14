@@ -64,8 +64,12 @@ class Fixture(BaseHTTPRequestHandler):
                 "run:cancel",
                 "study:read", "study:run", "study:edit",
             ]
+        if sid == "manager":
+            perms.append("data:import")
         if sid == "missing":
             perms.remove("entry")
+        if sid == "reviewer":
+            perms.append("data:publish")
         data = {
             "user": {
                 "userId": USERS.get(sid, 101),

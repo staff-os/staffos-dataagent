@@ -34,7 +34,7 @@ interface Reply {
 const history = ref<History>()
 const library = ref<Library>()
 const data = ref<Directory>()
-const dataset = ref('sales')
+const dataset = ref('sales@1')
 const question = ref('')
 const error = ref('')
 const busy = ref(false)
@@ -43,23 +43,24 @@ const result = computed(() => reply.value?.result)
 const groupLabel = computed(
   () =>
     result.value?.query.groups
-      .map((g) => active.value?.body.published?.fields.find((f) => f.key === g)?.name ?? g)
+      .map((g) => active.value?.fields.find((f) => f.key === g)?.name ?? g)
       .join(' / ') || '合计',
 )
 const parent = ref<Asset<Turn>>()
 const available = computed(
-  () => data.value?.datasets.filter((d) => library.value?.current.some((r) => r.spec.dataset === d.id)) ?? [],
+  () => Object.entries(data.value?.modelDefinitions ?? {}).filter(([ref]) =>
+    library.value?.current.some((r) => r.spec.dataset + '@' + r.spec.version === ref)),
 )
-const active = computed(() => available.value.find((d) => d.id === dataset.value))
+const active = computed(() => available.value.find(([ref]) => ref === dataset.value)?.[1])
 const hints = computed(() => {
   if (reply.value?.suggestions.length) return reply.value.suggestions
-  const fields = active.value?.body.published?.fields ?? []
+  const fields = active.value?.fields ?? []
   const group =
     fields.find((f) => f.key === 'region') ?? fields.find((f) => f.role === 'DIMENSION' || f.role === 'TIME')
   const when = fields.some((f) => f.role === 'TIME') ? '上周' : ''
   return (
     library.value?.current
-      .filter((r) => r.spec.dataset === dataset.value)
+      .filter((r) => r.spec.dataset + '@' + r.spec.version === dataset.value)
       .slice(0, 4)
       .map((r) => when + r.spec.name + (group ? '按' + group.name + '拆分' : '')) ?? []
   )
@@ -86,7 +87,7 @@ const trail = computed(() => {
 const chart = ref('BAR')
 function reset(item?: Asset<Turn>) {
   context.value = undefined
-  if (item) dataset.value = item.body.dataset
+  if (item) dataset.value = item.body.dataset + '@' + item.body.version
   parent.value = item
   reply.value = undefined
   question.value = error.value = ''
@@ -131,14 +132,16 @@ function load() {
       context.value = undefined
       throw new ApiError(409)
     }
-    dataset.value = origin?.spec.dataset ?? available.value[0]?.id ?? ''
+    dataset.value = origin ? origin.spec.dataset + '@' + origin.spec.version
+      : available.value.find(([ref]) => ref === 'sales@1')?.[0] ?? available.value[0]?.[0] ?? ''
   })
 }
 function ask(text: string) {
   if (!text.trim() || !active.value) return
+  const [id, version] = dataset.value.split('@')
   const input = {
-    dataset: dataset.value,
-    version: active.value.body.version,
+    dataset: id,
+    version: Number(version),
     question: text.trim(),
     parent: parent.value?.id,
     context: context.value,
@@ -182,7 +185,7 @@ load()
       </div>
       <div class="controls">
         <select aria-label="问数数据集" v-model="dataset" :disabled="busy" @change="reset()">
-          <option v-for="d in available" :key="d.id" :value="d.id">{{ d.body.published?.name }}</option>
+          <option v-for="[ref, def] in available" :key="ref" :value="ref">{{ def.name }} · v{{ ref.split('@').at(-1) }}</option>
         </select>
         <button :disabled="busy" @click="reset()">新建对话</button>
       </div>
@@ -199,7 +202,7 @@ load()
             {{ context.query.end ? '至 ' + context.query.end + '（不含）' : '' }} ·
             {{ Object.values(context.query.filters).join(' / ') || '授权范围内全部' }}
           </p>
-          <div class="hints" v-if="active.body.published?.fields.some((f) => f.key === 'channel')">
+          <div class="hints" v-if="active.fields.some((f) => f.key === 'channel')">
             <button v-for="ch in channels.slice(0, 5)" :key="ch" @click="ask('只看' + ch)" :disabled="busy">
               只看{{ ch }}
             </button>

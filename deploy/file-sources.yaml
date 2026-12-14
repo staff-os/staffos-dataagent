@@ -1,0 +1,10 @@
+services:
+  analytics-api:
+    environment:
+      DATAAGENT_FILES_PATH: /app/files
+    volumes:
+      - type: bind
+        source: ${DATAAGENT_FILES_DIRECTORY:?请配置独立文件数据目录}
+        target: /app/files
+        bind:
+          create_host_path: false

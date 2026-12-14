@@ -54,12 +54,12 @@ def verify(page, origin):
     def click(name):
         frame.get_by_role("button", name=name, exact=True).first.click()
 
-    click("数据源")
+    click("数据连接")
     click("检查")
     click("测试连接")
     expect(frame.get_by_role("status").first).to_contain_text("连接成功")
     click("关闭")
-    click("数据集")
+    click("数据模型")
     click("运行质量检查")
     expect(frame.locator(".quality-state")).to_contain_text("可见记录")
     click("预览")

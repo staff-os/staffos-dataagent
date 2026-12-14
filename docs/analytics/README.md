@@ -11,6 +11,7 @@
 | 产品定位、范围、排期和验收 | 本文 |
 | 比较商业套件、自建和复用方案 | [十个平台的设计对照与选型实验](benchmark.md) · [Quick BI 专项调研](research.md) |
 | 拆分开发任务与接口 | [工程设计与验收用例](engineering.md) · [试点 Manifest 草案](pilot-manifest.yaml) |
+| 数据连接、建模与发布的后续计划 | [数据连接与数据模型实施计划](connections-modeling-plan.md) |
 | 复核数字与架构 | [可运行的模拟账本](verify_sales.py) · [矢量架构图](diagram/architecture.svg) · [高清图](diagram/architecture@2x.png) |
 
 ## 1. 先做哪件事

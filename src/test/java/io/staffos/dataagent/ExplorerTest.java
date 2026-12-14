@@ -25,11 +25,13 @@ class ExplorerTest {
 	@Autowired Reports reports;
 	@Autowired Metadata meta;
 	@Autowired Semantics semantics;
+	@Autowired Datasets datasets;
+	@Autowired FileSources files;
 
 	private Actor actor(long uid) {
 		var s = SalesScope.demo("华东,华北");
 		var scope = new SalesScope(1, uid, s.regions(), s.channels(), s.metrics(), s.dimensions(), true, true, true);
-		return new Actor(scope, null, Set.of("analytics:data:read", "analytics:data:manage", "analytics:metric:read", "analytics:metric:edit",
+		return new Actor(scope, null, Set.of("analytics:data:read", "analytics:data:manage", "analytics:data:publish", "analytics:metric:read", "analytics:metric:edit",
 			"analytics:metric:publish", "analytics:explore:run", "analytics:report:read", "analytics:report:run", "analytics:report:subscribe"), List.of(), true);
 	}
 
@@ -99,6 +101,76 @@ class ExplorerTest {
 		assertThat(reports.run(a, new Reports.Input(null, sub.id(), end)).summary()).isEqualTo(report.summary());
 		reports.subscribe(a, new Reports.Update(sub.id(), 1, new Reports.Subscription(t, false, 9)));
 		assertThat(reports.directory(a).notices()).isEmpty();
+	}
+
+	@Test
+	void legacyCatalogKeepsCurrentReleaseWhenNextVersionIsPublished() {
+		var editor = actor(11);
+		var reviewer = actor(12);
+		var source = meta.save(editor, "source", null, 0, Map.of("name", "旧版销售连接", "binding", "ledger"));
+		var previous = Map.of("name", "旧版模型", "source", source.id(), "view", "sales_event_v",
+			"fields", datasets.sales(editor.tenant()).fields());
+		var item = meta.save(editor, "dataset", null, 0, Map.of("draft", previous, "published", previous, "version", 3));
+		var old = datasets.published(editor, item.id(), 3);
+		var next = new Datasets.Definition("新版模型", old.source(), old.view(), old.fields(), "一笔入账事件");
+		meta.atomic(() -> datasets.manage(editor, new Datasets.Command("submit", item.id(), 1, null, next, null)));
+		meta.atomic(() -> datasets.review(reviewer, new Datasets.Review("approve", item.id(), 2, null)));
+		assertThat(datasets.published(editor, item.id(), 3).name()).isEqualTo("旧版模型");
+		assertThat(datasets.published(editor, item.id(), 4)).isEqualTo(next);
+		assertThat(datasets.grantable(editor)).anyMatch(v -> v.ref().equals(item.id() + "@3") && v.legacy());
+		assertThat(datasets.grantable(editor)).anyMatch(v -> v.ref().equals(item.id() + "@4") && !v.legacy());
+	}
+
+	@Test
+	void importedCsvIsQueryableOnlyThroughThePublishedProjection() {
+		var editor = actor(11);
+		var reviewer = actor(12);
+		var input = new java.io.ByteArrayInputStream("金额,客户编号,入账日\n100,001,2026-12-07\n230,002,2026-12-08\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+		var batch = files.stage(editor, Warehouse.Engine.CSV, "sample.csv", input, 1, "华东", "线上");
+		var source = meta.atomic(() -> datasets.registerFile(editor, batch, "合成订单文件"));
+		@SuppressWarnings("unchecked")
+		var fields = (List<Warehouse.Field>) datasets.manage(editor, new Datasets.Command("inspect", source.id(), 0, null, null, FileSources.VIEW));
+		assertThat(fields).anyMatch(f -> f.name().equals("金额") && f.role() == Warehouse.Role.MEASURE);
+		assertThat(fields).anyMatch(f -> f.name().equals("入账日") && f.role() == Warehouse.Role.TIME);
+		assertThat(fields).anyMatch(f -> f.name().equals("客户编号") && f.role() == Warehouse.Role.DIMENSION);
+		var definition = new Datasets.Definition("合成订单模型", source.id(), FileSources.VIEW, fields, "一行是一笔订单");
+		var draft = (Metadata.Asset<?>) meta.atomic(() -> datasets.manage(editor, new Datasets.Command("submit", null, 0, null, definition, null)));
+		meta.atomic(() -> datasets.review(reviewer, new Datasets.Review("approve", draft.id(), draft.revision(), null)));
+		var spec = new Spec("文件订单金额", List.of(), "合成订单合计", "元", draft.id(), 1, Op.SUM, "col_1", null, null, null, null);
+		var metric = meta.atomic(() -> semantics.edit(editor, new Edit(null, 0, "submit", spec, null)));
+		meta.atomic(() -> semantics.review(reviewer, new Review(metric.id(), 1, true, "合成样本对平")));
+		var query = new Query(metric.id() + "@1", List.of(), Map.of(), null, null, null, Compare.NONE);
+		var codes = Set.of("analytics:data:read", "analytics:data:preview", "analytics:metric:read", "analytics:explore:run");
+		var east = new SalesScope(1, 101, List.of("华东"), List.of("线上"), List.of(SalesPlan.Metric.NET), List.of(SalesPlan.Dimension.REGION), true, true, true);
+		var west = new SalesScope(1, 102, List.of("华北"), List.of("线上"), List.of(SalesPlan.Metric.NET), List.of(SalesPlan.Dimension.REGION), true, true, true);
+		var allowed = Map.of(draft.id() + "@1", List.of("col_1"));
+		var member = new Actor(east, null, codes, List.of(), false, allowed);
+		var other = new Actor(west, null, codes, List.of(), false, allowed);
+		assertThat(explorer.run(member, query).total().value()).isEqualByComparingTo("330");
+		assertThat(datasets.preview(member, draft.id(), 1).fields()).extracting(Warehouse.Field::key).containsExactly("col_1");
+		assertThat(datasets.preview(other, draft.id(), 1).rows()).isEmpty();
+		assertThatThrownBy(() -> files.use(2, batch.key(), FileSources.VIEW, Warehouse.Table::fields)).isInstanceOf(ResponseStatusException.class);
+	}
+
+	@Test
+	void excelImportsSelectedSheetAndRejectsFormula() throws Exception {
+		try (var book = new org.apache.poi.xssf.usermodel.XSSFWorkbook()) {
+			book.createSheet("说明");
+			var sheet = book.createSheet("订单");
+			sheet.createRow(0).createCell(0).setCellValue("金额");
+			var cell = sheet.createRow(1).createCell(0);
+			cell.setCellValue(42);
+			var data = new java.io.ByteArrayOutputStream();
+			book.write(data);
+			var parsed = FileSources.parse(Warehouse.Engine.EXCEL, "orders.xlsx", new java.io.ByteArrayInputStream(data.toByteArray()), 2);
+			assertThat(parsed.snapshot().sheet()).isEqualTo("订单");
+			assertThat(parsed.snapshot().columns().get(0).kind()).isEqualTo(FileSources.Kind.NUMBER);
+			cell.setCellFormula("21+21");
+			data.reset();
+			book.write(data);
+			assertThatThrownBy(() -> FileSources.parse(Warehouse.Engine.EXCEL, "orders.xlsx",
+				new java.io.ByteArrayInputStream(data.toByteArray()), 2)).isInstanceOf(ResponseStatusException.class);
+		}
 	}
 
 	@Test

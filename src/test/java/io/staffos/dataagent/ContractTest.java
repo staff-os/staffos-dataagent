@@ -72,7 +72,8 @@ class ContractTest {
 		assertThat(entries.keySet()).isEqualTo(endpoints);
 		assertThat(entries).containsAllEntriesOf(Map.of("GET /catalog", "analytics:catalog:read", "POST /queries", "analytics:query:run", "POST /questions",
 			"analytics:chat:ask", "POST /dashboards/sales/render", "analytics:dashboard:render", "GET /data", "analytics:data:read", "POST /data/manage",
-			"analytics:data:manage", "POST /data/access", "analytics:access:manage", "POST /data/preview", "analytics:data:preview"));
+			"analytics:data:manage", "POST /data/access", "analytics:access:manage", "POST /data/preview", "analytics:data:preview",
+			"POST /data/publish", "analytics:data:publish", "POST /data/import", "analytics:data:import"));
 	}
 
 	@Test

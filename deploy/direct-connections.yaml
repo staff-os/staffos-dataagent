@@ -1,0 +1,13 @@
+# 由部署方允许数据库目标，连接资料由工作台录入。
+services:
+  analytics-api:
+    environment:
+      DATAAGENT_DIRECT_TARGETS: ${DATAAGENT_DIRECT_TARGETS:?请配置可直连的数据库目标}
+      DATAAGENT_DIRECT_KEY_FILE: /run/secrets/dataagent-direct-key
+    volumes:
+      - type: bind
+        source: ${DATAAGENT_DIRECT_KEY_PATH:?请配置页面连接密钥文件}
+        target: /run/secrets/dataagent-direct-key
+        read_only: true
+        bind:
+          create_host_path: false

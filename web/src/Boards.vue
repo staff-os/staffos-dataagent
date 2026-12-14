@@ -32,7 +32,7 @@ const tile = computed(() => editor.value?.tiles[selected.value])
 const metrics = computed(() => library.value?.current ?? [])
 const fields = computed(() => {
   const m = metrics.value.find((r) => key(r) === tile.value?.metric)
-  return data.value?.datasets.find((d) => d.id === m?.spec.dataset)?.body.published?.fields ?? []
+  return data.value?.modelDefinitions[m?.spec.dataset + '@' + m?.spec.version]?.fields ?? []
 })
 const dims = computed(() => fields.value.filter((f) => ['DIMENSION', 'TIME'].includes(f.role)))
 const times = computed(() => fields.value.filter((f) => f.role === 'TIME'))
@@ -124,7 +124,7 @@ function add() {
   changeMetric()
 }
 function groupLabel(result: Result) {
-  const schema = data.value?.datasets.find((d) => d.id === result.metric.spec.dataset)?.body.published?.fields
+  const schema = data.value?.modelDefinitions[result.metric.spec.dataset + '@' + result.metric.spec.version]?.fields
   return result.query.groups.map((g) => schema?.find((f) => f.key === g)?.name ?? g).join(' / ') || '合计'
 }
 function useMetric(id: string) {

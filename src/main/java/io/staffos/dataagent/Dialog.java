@@ -115,7 +115,7 @@ class Dialog {
 		allowed(a);
 		if (req.question() == null || req.question().isBlank() || req.question().length() > 180) throw SalesPlan.invalid();
 		var definition = datasets.published(a, req.dataset(), req.version());
-		var metrics = semantics.library(a).current().stream().filter(r -> r.spec().dataset().equals(req.dataset())).toList();
+		var metrics = semantics.library(a).current().stream().filter(r -> r.spec().dataset().equals(req.dataset()) && r.spec().version() == req.version()).toList();
 		if (metrics.isEmpty()) throw SalesScope.denied();
 		var fields = definition.fields();
 		var groups = fields.stream().filter(f -> f.role() == Role.DIMENSION || f.role() == Role.TIME).toList();

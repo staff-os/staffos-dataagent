@@ -20,7 +20,11 @@ def verify(origin):
         headers = {"Content-Type": "application/json", "X-Analytics-Request": "1", "Origin": origin_header}
         if sid:
             headers["Cookie"] = "irrelevant=1; STAFFOS_SID=" + sid
-        body = None if payload is None else json.dumps(payload).encode()
+        if isinstance(payload, bytes):
+            headers["Content-Type"] = "multipart/form-data; boundary=dataagent-source-fixture"
+            body = payload
+        else:
+            body = None if payload is None else json.dumps(payload).encode()
         req = Request(origin + "/api/analytics/" + path, data=body, headers=headers)
         try:
             with urlopen(req, timeout=30) as response:
@@ -85,25 +89,36 @@ def verify_center(call, slow_test):
         args.setdefault("revision", 0)
         return call("data/manage", dict(action=action, **args), "manager", expected)
 
+    def publish(action, revision, expected=200, sid="reviewer", **args):
+        return call("data/publish", dict(action=action, id=ident, revision=revision, **args), sid, expected)
+
     call("data", expected=403)
     info = call("data", sid="manager")
     assert "password" not in json.dumps(info) and "jdbc:" not in json.dumps(info)
     assert info["canManage"] and info["canAuthorize"]
     call("data", sid="member", expected=403)
-    manage("test", source=dict(name="测试订单", binding="orders"))
+    assert manage("test", source=dict(name="测试订单", binding="orders"))["state"] == "READY"
     manage("source", 400, source=dict(name="订单", binding="orders", url="invalid"))
     asset = manage("source", source=dict(name="订单", binding="orders"))
     key = asset["id"]
+    assert manage("connection", id=key)["checks"][0]["body"]["state"] == "READY"
     manage("source", 409, id=key, revision=0, source=asset["body"])
     manage("inspect", 403, id=key, view="sales_batch_v")
     fields = manage("inspect", id=key, view="orders_v")
     assert {f["key"] for f in fields} == {"posted_day", "cents", "region", "channel"}
-    definition = dict(name="订单明细", source=key, view="orders_v", fields=fields)
+    definition = dict(name="订单明细", source=key, view="orders_v", fields=fields, grain="一行是一笔销售事件")
     manage("save", 400, dataset=dict(definition, fields=[dict(fields[0], key="tenant_id")]))
     item = manage("save", dataset=definition)
     ident = item["id"]
     manage("deleteSource", 409, id=key, revision=1)
-    manage("publish", id=ident, revision=1, dataset=definition)
+    manage("publish", 400, id=ident, revision=1, dataset=definition)
+    publish("approve", 1, 409)
+    submitted = call("data/manage", dict(action="submit", revision=1, id=ident, dataset=definition), "reviewer")
+    publish("approve", submitted["revision"], 403)
+    manage("submit", id=ident, revision=2, dataset=definition)
+    publish("approve", 2, 409)
+    publish("approve", 3, 403, sid="manager")
+    assert publish("approve", 3)["body"]["version"] == 1
     grant = dict(
         subject="ORG",
         member=123,
@@ -112,7 +127,8 @@ def verify_center(call, slow_test):
         channels=["线上"],
         metrics=["NET", "PAID", "REFUND"],
         dimensions=["REGION", "CHANNEL"],
-        datasets=[ident + "@1"],
+        datasets=[],
+        modelFields={ident + "@1": ["region", "channel", "posted_day", "cents"]},
     )
     call("data/access", dict(revision=0, policy=dict(grant, regions=["未知"])), "manager", 403)
     call("data/access", dict(revision=0, policy=dict(grant, subject="USER", member=101)), "manager", 400)
@@ -171,16 +187,170 @@ def verify_center(call, slow_test):
     weekly = dict(q, metric="NET@2", compare="PREVIOUS", end=lib["end"], start=str(end - timedelta(days=7)))
     result = call("explore", weekly, "manager")
     assert result["total"]["value"] == 80000000 and result["total"]["growth"] == -20
-    slow_test(call, q)
-    manage("publish", id=ident, revision=2, dataset=definition)
+    board = dict(title="旧版模型看板", tiles=[dict(title="订单均额", metric=q["metric"], chart="TABLE", groups=["region"],
+        window="FIXED", time="posted_day", compare="NONE", wide=False,
+        bounds=dict(start=q["start"], end=q["end"], filters={}))])
+    board = call("boards/save", dict(board=board, revision=0), "member")
+    render = dict(id=board["id"], revision=board["revision"], filters={})
+    assert call("boards/render", render, "member")[0]["total"]["value"] == 15000000
+    restricted = dict(grant, modelFields={ident + "@1": ["cents", "region"]})
+    call("data/access", dict(revision=1, policy=restricted), "manager")
+    assert [f["key"] for f in call("data/preview", selection, "member")["fields"]] == ["region", "cents"]
+    assert set(c["field"]["key"] for c in call("data/profile", selection, "member")["columns"]) == {"cents", "region"}
+    call("explore", dict(metric=q["metric"], groups=["channel"], filters={}), "member", 400)
+    call("explore", dict(metric=q["metric"], groups=[], filters={"channel": "线上"}), "member", 400)
+    call("data/access", dict(revision=2, policy=dict(grant, modelFields={ident + "@1": ["region"]})), "manager")
+    assert call("metrics", sid="member")["current"] == []
     call("explore", q, "member", 403)
+    call("data/access", dict(revision=3, policy=grant), "manager")
+    slow_test(call, q)
+    manage("submit", id=ident, revision=4, dataset=dict(definition, name="新版订单明细"))
+    assert publish("approve", 5)["body"]["version"] == 2
+    assert call("explore", q, "member")["total"]["value"] == 15000000
+    assert call("boards/render", render, "member")[0]["total"]["value"] == 15000000
+    call("data/preview", dict(selection, version=2), "member", 403)
+    assert call("data/preview", dict(selection, version=2), "manager")["rows"]
+    call("data/access", dict(revision=4, policy=dict(grant, modelFields=grant["modelFields"] | {ident + "@2": ["cents"]})), "manager")
+    assert call("data/preview", dict(selection, version=2), "member")["rows"][0].keys() == {"cents"}
+    paused = manage("disableSource", id=key, revision=1)
+    call("explore", q, "member", 403)
+    manage("enableSource", id=key, revision=paused["revision"])
+    assert call("explore", q, "member")["total"]["value"] == 15000000
+    impact = publish("impact", 6, version=1)
+    assert impact["metrics"] >= 1 and impact["boards"] >= 1 and impact["policies"] >= 1, impact
+    publish("retire", 6, version=1)
+    call("explore", q, "member", 403)
+    call("boards/render", render, "member", 403)
     call("data/preview", selection, "member", 403)
-    call("data/preview", selection, "manager", 409)
+    call("data/preview", selection, "manager", 403)
     call("data/profile", selection, "member", 403)
-    call("data/profile", selection, "manager", 409)
+    call("data/profile", selection, "manager", 403)
+    assert call("data/profile", dict(selection, version=2), "member")["columns"][0]["field"]["key"] == "cents"
+    sample = manage("submit", dataset=dict(name="单表对账样本", source=key, view="model_fixture_v",
+        fields=manage("inspect", id=key, view="model_fixture_v"), grain="一行是一笔入账事件"))
+    ident = sample["id"]
+    publish("approve", 1)
+    call("data/access", dict(revision=5, policy=dict(grant, modelFields={ident + "@1": ["cents"]})), "manager")
+    spec = dict(name="对账金额", aliases=[], meaning="合成样本金额", unit="分", dataset=ident, version=1, op="SUM", field="cents")
+    metric = call("metrics/edit", dict(action="submit", revision=0, spec=spec), "manager")
+    call("metrics/review", dict(id=metric["id"], revision=1, approve=True, evidence="按三条入账对账"), "reviewer")
+    metric_key = metric["id"] + "@1"
+    total_query = dict(metric=metric_key, groups=[], filters={})
+    total_board = dict(title="单表对账", tiles=[dict(title="合计金额", metric=metric_key, chart="NUMBER", groups=[],
+        window="ALL", compare="NONE", wide=False)])
+    for sid, expected in [("manager", 33000), ("member", 10000)]:
+        assert call("explore", total_query, sid)["total"]["value"] == expected
+        card = call("boards/save", dict(board=total_board, revision=0), sid)
+        assert call("boards/render", dict(id=card["id"], revision=card["revision"], filters={}), sid)[0]["total"]["value"] == expected
+    sample_selection = dict(id=ident, version=1)
+    assert call("data/preview", sample_selection, "member")["rows"] == [{"cents": "10000"}]
+    assert call("data/profile", sample_selection, "member")["rows"] == 1
     call("data/access", dict(revision=0, policy=dict(grant, subject="USER", member=104, enabled=False)), "manager")
     call("data", sid="member", expected=403)
     print("连接引用、版本并发、发布、权限继承与个人停用验证通过")
+
+
+def verify_file_connection(call):
+    def form(region="华东"):
+        boundary = "--dataagent-source-fixture"
+        parts = [
+            f'{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'
+            for key, value in dict(name="CSV 验收", engine="CSV", region=region, channel="线上").items()
+        ]
+        parts.append(f'{boundary}\r\nContent-Disposition: form-data; name="file"; filename="orders.csv"\r\n'
+                     "Content-Type: text/csv\r\n\r\n金额,日期\n42,2026-12-09\n\r\n")
+        parts.append(boundary + "--\r\n")
+        return "".join(parts).encode()
+
+    assert call("data", sid="manager")["canImport"]
+    assert not call("data", sid="reviewer")["canImport"]
+    call("data/import", form(), "reviewer", 403)
+    call("data/import", form("未知区域"), "manager", 403)
+    source = call("data/import", form(), "manager")
+    fields = call("data/manage", dict(action="inspect", id=source["id"], revision=0, view="imported"), "manager")
+    assert any(field["name"] == "金额" and field["role"] == "MEASURE" for field in fields)
+    call("data/manage", dict(action="deleteSource", id=source["id"], revision=1), "manager")
+    assert source["id"] not in {item["id"] for item in call("data", sid="manager")["sources"]}
+    print("StaffOS 文件导入权限、区域限制、类型解析和清理验证通过")
+
+
+def verify_join_models(call, sql):
+    source = next(item for item in call("data", sid="manager")["sources"] if item["body"]["binding"] == "orders")
+
+    def manage(action, expected=200, **values):
+        return call("data/manage", dict(action=action, revision=0, **values), "manager", expected)
+
+    def fields(view):
+        return {f["key"]: f for f in manage("inspect", id=source["id"], view=view)}
+
+    main, related = fields("join_sample_v"), fields("join_products_v")
+    relation = dict(view="join_products_v", kind="LEFT", leftKey="product_id", rightKey="product_id")
+    definition = dict(name="合成关联验收", source=source["id"], view="join_sample_v", grain="一行一笔合成订单",
+                      fields=[main["cents"], dict(related["category"], key="related_category")],
+                      join=relation, relatedFields={"related_category": "category"})
+    manage("previewJoin", 400, dataset=dict(definition, join=dict(relation, rightKey="category")))
+    manage("previewJoin", 403, dataset=dict(definition, join=dict(relation, view="sales_batch_v")))
+    manage("save", 400, dataset=dict(definition, relatedFields={"related_category": "tenant_id"}))
+
+    left_draft = manage("previewJoin", dataset=definition)
+    assert left_draft["summary"] == dict(mainRows=3, emptyKeys=0, unmatchedRows=1, resultRows=3), left_draft
+    assert {row["related_category"]: row["cents"] for row in left_draft["preview"]["rows"]} == {
+        "设备": "10000", "配件": "20000", None: "3000"}
+    checked = []
+    for kind, rows, cents in [("LEFT", 3, 33000), ("INNER", 2, 30000)]:
+        body = dict(definition, name="合成关联验收 " + kind, join=dict(relation, kind=kind))
+        assert manage("previewJoin", dataset=body)["summary"]["resultRows"] == rows
+        saved = manage("submit", dataset=body)
+        review = dict(action="approve", id=saved["id"], revision=saved["revision"])
+        call("data/publish", review, "manager", 403)
+        call("data/publish", review, "reviewer")
+        selected = dict(id=saved["id"], version=1)
+        assert call("data/profile", selected, "manager")["rows"] == rows
+        spec = dict(name="关联金额 " + kind, aliases=[], meaning="关联订单金额", unit="分", dataset=saved["id"],
+                    version=1, op="SUM", field="cents")
+        metric = call("metrics/edit", dict(action="submit", revision=0, spec=spec), "manager")
+        call("metrics/review", dict(id=metric["id"], revision=1, approve=True, evidence="与主表金额对账"), "reviewer")
+        query = dict(metric=metric["id"] + "@1", groups=["related_category"], filters={})
+        result = call("explore", query, "manager")
+        assert result["total"]["value"] == cents
+        assert {r["labels"][0]: r["value"] for r in result["rows"]} == (
+            {"设备": 10000, "配件": 20000, None: 3000} if kind == "LEFT" else {"设备": 10000, "配件": 20000})
+        checked.append((selected, query))
+    awaiting = manage("submit", dataset=dict(definition, name="重复键复核拒绝"))
+    sql("INSERT INTO join_products VALUES (1,'华东','线上',10,'重复');")
+    manage("previewJoin", 422, dataset=definition)
+    manage("submit", 422, dataset=definition)
+    call("data/publish", dict(action="approve", id=awaiting["id"], revision=awaiting["revision"]), "reviewer", 422)
+    for selection, query in checked:
+        call("data/preview", selection, "manager", 422)
+        call("explore", query, "manager", 422)
+    sql("DELETE FROM join_products WHERE category='重复';")
+    assert call("data/profile", checked[0][0], "manager")["rows"] == 3
+    print("同连接关联预览、双人发布、分类取数与重复键阻断验证通过")
+
+
+def verify_direct_connection(call, password):
+    def manage(action, expected=200, **values):
+        command = dict(action=action, revision=0) | values
+        return call("data/manage", command, "manager", expected)
+
+    settings = dict(engine="POSTGRESQL", host="warehouse", port=5432, database="postgres",
+                    schema="public", username="reader", tls=False, views=["join_sample_v"])
+    direct = dict(settings=settings, password=password)
+    assert call("data", sid="manager")["canDirectConnect"]
+    manage("testDirect", 403, direct=dict(direct, settings=dict(settings, host="unregistered.invalid")))
+    assert manage("testDirect", direct=dict(direct, settings=dict(settings, views=[])))["state"] == "CONNECTED"
+    assert manage("testDirect", direct=dict(direct, password="wrong-fixture-password"))["state"] == "DATABASE_UNAVAILABLE"
+    assert manage("testDirect", direct=direct)["state"] == "READY"
+    source = manage("saveDirect", source=dict(name="表单直连验收"), direct=direct)
+    detail = manage("connection", id=source["id"])
+    assert detail["direct"] == settings and password not in json.dumps(detail)
+    assert manage("testDirect", id=source["id"], direct=dict(settings=settings))["state"] == "READY"
+    assert any(f["key"] == "product_id" for f in manage("inspect", id=source["id"], view="join_sample_v"))
+    manage("inspect", 403, id=source["id"], view="join_products_v")
+    updated = manage("saveDirect", id=source["id"], revision=1, source=dict(name="表单重开保存"), direct=dict(settings=settings))
+    manage("deleteSource", id=updated["id"], revision=updated["revision"])
+    print("页面配置数据库、目标限制、连接测试、密码保密和复用通过")
 
 
 def verify_studies(call):
@@ -392,6 +562,7 @@ def verify_operations(call):
 
 def integration(directory, benchmark=None, rollup=False, offline=False):
     root = Path(directory).relative_to(Path.cwd()).as_posix()
+    Path(directory, "files").mkdir()
     docker = ["docker"] if shutil.which("docker") else ["wsl", "-d", "Ubuntu-24.04", "--", "docker"]
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -399,6 +570,7 @@ def integration(directory, benchmark=None, rollup=False, offline=False):
     origin = f"http://127.0.0.1:{port}"
     password = secrets.token_hex(16)
     metadata_password = secrets.token_hex(16)
+    Path(directory, "direct-key").write_text(secrets.token_hex(32) + "\n", encoding="ascii")
     Path(directory, "meta.env").write_text(
         f"POSTGRES_PASSWORD={secrets.token_hex(20)}\nMETADATA_PASSWORD={metadata_password}\n", encoding="utf8"
     )
@@ -412,7 +584,7 @@ def integration(directory, benchmark=None, rollup=False, offline=False):
                     key="orders",
                     engine="POSTGRESQL",
                     schema="public",
-                    views=["orders_v"],
+                    views=["orders_v", "model_fixture_v", "join_sample_v", "join_products_v"],
                     url="jdbc:postgresql://warehouse:5432/postgres",
                     username="reader",
                     password=password,
@@ -450,6 +622,9 @@ DATAAGENT_CONFIG=./{root}/api.env
 CONNECTIONS_FILE=./{root}/connections.json
 METADATA_CONFIG=./{root}/meta.env
 DATAAGENT_POLICY_FILE=./{root}/policy.json
+DATAAGENT_FILES_DIRECTORY=./{root}/files
+DATAAGENT_DIRECT_KEY_PATH=./{root}/direct-key
+DATAAGENT_DIRECT_TARGETS=POSTGRESQL@warehouse:5432/postgres
 """,
         encoding="utf8",
     )
@@ -466,6 +641,10 @@ DATAAGENT_POLICY_FILE=./{root}/policy.json
             "deploy/staffos.yaml",
             "-f",
             "deploy/connections.yaml",
+            "-f",
+            "deploy/file-sources.yaml",
+            "-f",
+            "deploy/direct-connections.yaml",
             "-f",
             "tests/isolated.yaml",
         ]
@@ -556,7 +735,15 @@ DATAAGENT_POLICY_FILE=./{root}/policy.json
             FROM sales_event e CROSS JOIN batches b CROSS JOIN (VALUES ('pg-test'),('other')) AS s(batch_id);
         CREATE VIEW orders_v AS SELECT tenant_id,region,channel,cents,posted_day FROM sales_event WHERE state='SUCCESS'
             UNION ALL SELECT 1,'华东','线上',10000000,DATE '2025-12-09';
-        GRANT SELECT ON sales_batch_v,sales_event_v,orders_v TO reader;
+        CREATE VIEW model_fixture_v AS SELECT * FROM (VALUES (1,'华东','线上',10000), (1,'华东','线下',20000),
+            (1,'华北','线上',3000), (2,'华东','线上',99999)) AS rows(tenant_id,region,channel,cents);
+        CREATE VIEW join_sample_v AS SELECT * FROM (VALUES (1,'华东','线上',10000,10), (1,'华东','线下',20000,20),
+            (1,'华北','线上',3000,99), (2,'华东','线上',99999,10)) AS rows(tenant_id,region,channel,cents,product_id);
+        CREATE TABLE join_products(tenant_id bigint,region text,channel text,product_id int,category text);
+        INSERT INTO join_products VALUES (1,'华东','线上',10,'设备'),(1,'华东','线下',20,'配件'),
+            (2,'华东','线上',10,'其他租户'),(2,'华北','线上',99,'跨租户误匹配');
+        CREATE VIEW join_products_v AS SELECT * FROM join_products;
+        GRANT SELECT ON sales_batch_v,sales_event_v,orders_v,model_fixture_v,join_sample_v,join_products_v TO reader;
         """
         )
         if rollup and not benchmark:
@@ -577,13 +764,16 @@ DATAAGENT_POLICY_FILE=./{root}/policy.json
         if benchmark:
             return benchmark(origin, sql)
         call = verify(origin)
-        verify_center(call, slow_test)
         verify_dialog(call)
         verify_studies(call)
         verify_boards(call)
         verify_reports(call)
         verify_operations(call)
         verify_metrics(call)
+        verify_center(call, slow_test)
+        verify_join_models(call, sql)
+        verify_direct_connection(call, password)
+        verify_file_connection(call)
         if rollup:
             restart_test(call)
         sql("INSERT INTO batches SELECT * FROM batches;")

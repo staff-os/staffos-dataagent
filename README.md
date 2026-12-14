@@ -1,10 +1,10 @@
 # StaffOS DataAgent
 
-StaffOS 商业智能子产品 1.3，产品键 `analytics`。支持[智能报告与订阅](docs/analytics/reports.md)、[项目空间与作品协作](docs/analytics/spaces.md)、[仪表板与自助分析](docs/analytics/boards.md)、[多轮智能问数](docs/analytics/dialog.md)、[指标中心与通用查询](docs/analytics/metrics.md)、[数据中心与独立元数据库](docs/analytics/data-center.md)。支持 MySQL 和 PostgreSQL 只读视图、StaffOS 会话与数据授权。默认 Compose 只在本机提供 H2 演示。
+StaffOS 商业智能子产品 1.3，产品键 `analytics`。支持[智能报告与订阅](docs/analytics/reports.md)、[项目空间与作品协作](docs/analytics/spaces.md)、[仪表板与自助分析](docs/analytics/boards.md)、[多轮智能问数](docs/analytics/dialog.md)、[指标中心与通用查询](docs/analytics/metrics.md)、[数据中心与独立元数据库](docs/analytics/data-center.md)。数据中心支持 Excel、CSV 文件，以及 MySQL、PostgreSQL、Hive、ClickHouse 只读视图。默认 Compose 只在本机提供 H2 演示。
 
 **[按分析流程使用](docs/analytics/workflow.md)** · **[离线部署与运行管理](docs/analytics/operations.md)** · **[打开接入指南](docs/analytics/integration.md)** · [实际运行清单](src/main/resources/META-INF/platform-manifest.yaml) · [授权示例](deploy/policy.example.json) · [隔离验收](tests/integration.py) · [1.0 测试报告](docs/analytics/validation-1.0.md)
 
-[实现方案](docs/analytics/README.md) · [十个平台对比](docs/analytics/benchmark.md) · [工程设计](docs/analytics/engineering.md) · [Quick BI 调研](docs/analytics/research.md)
+[实现方案](docs/analytics/README.md) · [数据连接与数据模型计划](docs/analytics/connections-modeling-plan.md) · [十个平台对比](docs/analytics/benchmark.md) · [工程设计](docs/analytics/engineering.md) · [Quick BI 调研](docs/analytics/research.md)
 
 ## 先看效果
 

@@ -8,5 +8,35 @@
     "url": "jdbc:mysql://mysql.example.invalid:3306/reporting?sslMode=VERIFY_IDENTITY",
     "username": "",
     "password": ""
+  },
+  {
+    "tenant": 1,
+    "key": "postgres_reporting",
+    "engine": "POSTGRESQL",
+    "schema": "reporting",
+    "views": ["order_summary_v"],
+    "url": "jdbc:postgresql://postgres.example.invalid:5432/analytics?sslmode=verify-full",
+    "username": "",
+    "password": ""
+  },
+  {
+    "tenant": 1,
+    "key": "hive_reporting",
+    "engine": "HIVE",
+    "schema": "reporting",
+    "views": ["order_summary_v"],
+    "url": "jdbc:hive2://hiveserver2.example.invalid:10000/reporting;ssl=true",
+    "username": "",
+    "password": ""
+  },
+  {
+    "tenant": 1,
+    "key": "clickhouse_reporting",
+    "engine": "CLICKHOUSE",
+    "schema": "reporting",
+    "views": ["order_summary_v"],
+    "url": "jdbc:clickhouse:https://clickhouse.example.invalid:8443/reporting",
+    "username": "",
+    "password": ""
   }
 ]

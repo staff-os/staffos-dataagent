@@ -28,6 +28,8 @@ FILES = [
     "deploy/backup.sh",
     "deploy/verify-restore.sh",
     "deploy/portal-pilot.yaml",
+    "deploy/file-sources.yaml",
+    "deploy/direct-connections.yaml",
     "deploy/acceptance.sql",
     "docs/analytics/operations.md",
     "docs/analytics/workflow.md",
@@ -78,7 +80,8 @@ def metadata(root):
                         dest.write_bytes(jar.read(item))
     (root / "libraries.json").write_text(json.dumps(inventory, indent=2))
     (root / "drivers.txt").write_text(
-        "PostgreSQL JDBC: BSD-2-Clause\nMySQL Connector/J: GPL v2 with Universal FOSS Exception v1.0\nH2: MPL 2.0 or EPL 1.0\n"
+        "PostgreSQL JDBC: BSD-2-Clause\nMySQL Connector/J: GPL v2 with Universal FOSS Exception v1.0\n"
+        "Hive JDBC: Apache-2.0\nClickHouse JDBC: Apache-2.0\nH2: MPL 2.0 or EPL 1.0\n"
     )
 
 

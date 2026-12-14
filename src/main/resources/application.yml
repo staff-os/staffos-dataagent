@@ -6,6 +6,10 @@ spring:
     name: staffos-dataagent
   flyway:
     enabled: false
+  servlet:
+    multipart:
+      max-file-size: 2MB
+      max-request-size: 3MB
   jackson:
     datatype:
       enum:

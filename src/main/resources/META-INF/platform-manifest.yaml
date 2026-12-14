@@ -44,10 +44,20 @@ menus:
         method: POST
         url: /questions
       - code: analytics:data:manage
-        name: 维护数据源和数据集
+        name: 维护数据连接和数据模型
         type: API
         method: POST
         url: /data/manage
+      - code: analytics:data:publish
+        name: 复核发布和停用数据模型
+        type: API
+        method: POST
+        url: /data/publish
+      - code: analytics:data:import
+        name: 导入文本类数据源
+        type: API
+        method: POST
+        url: /data/import
       - code: analytics:access:manage
         name: 管理数据授权
         type: API

@@ -1,22 +1,34 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import DatasetInspector from './catalog/DatasetInspector.vue'
 import { fieldChanges, hasChanges, impact } from './catalog/catalog'
 import type { Library } from './metrics'
 import { api, ApiError } from './sales'
 import {
   roles,
+  checkLabels,
+  engineLabels,
+  joinLabels,
+  sourceTypes,
+  type ConnectionCheck,
+  type ConnectionDetail,
+  type DirectSettings,
   type Directory,
   type Asset,
   type Source,
   type Dataset,
+  type Definition,
   type Field,
+  type JoinPreview,
+  type ModelImpact,
+  type ModelStart,
   type Policy,
   type Preview,
+  type Relation,
 } from './data'
 
-const props = defineProps<{ section: string; metrics: boolean }>()
-const emit = defineEmits<{ metrics: [id: string] }>()
+const props = defineProps<{ section: string; metrics: boolean; modelStart?: ModelStart }>()
+const emit = defineEmits<{ metrics: [id: string]; createModel: [input: ModelStart] }>()
 const library = ref<Library>()
 const active = ref('')
 const state = ref('')
@@ -28,7 +40,7 @@ const revoked = () => {
 }
 const sources = computed(() => props.section === 'sources')
 const access = computed(() => props.section === 'access')
-const title = computed(() => (sources.value ? '数据源' : access.value ? '数据权限' : '数据集'))
+const title = computed(() => (sources.value ? '数据连接' : access.value ? '数据权限' : '数据模型'))
 const directory = ref<Directory>()
 const busy = ref(false)
 const status = ref('')
@@ -37,15 +49,47 @@ const panel = ref('')
 const id = ref<string>()
 const revision = ref(0)
 const name = ref('')
+const purpose = ref('')
+const grain = ref('')
 const binding = ref('')
+const engine = ref('MYSQL')
+const defaultPort: Record<string, number> = { MYSQL: 3306, POSTGRESQL: 5432, HIVE: 10000, CLICKHOUSE: 8123 }
+const connectionMode = ref<'direct' | 'registered'>('direct')
+const directPassword = ref('')
+const directViewNames = ref('')
+const directSettings = ref<DirectSettings>()
+const directViews = computed(() => directViewNames.value.split(/[,，、\s]+/).filter(Boolean))
+const isDirect = computed(() => !fileEngine.value && connectionMode.value === 'direct')
+const directComplete = computed(() => {
+  const settings = directSettings.value
+  return !!settings?.host.trim() && !!settings.database.trim() && !!settings.username.trim()
+    && Number.isInteger(settings.port) && settings.port > 0 && settings.port <= 65535
+    && (engine.value !== 'POSTGRESQL' || !!settings.schema.trim())
+    && (!!id.value || !!directPassword.value)
+})
+const upload = ref<File>()
+const uploadRegion = ref('')
+const uploadChannel = ref('')
+const uploadSheet = ref(1)
 const source = ref('')
 const view = ref('')
 const fields = ref<Field[]>([])
 const selected = ref<string[]>([])
 const preview = ref<Preview>()
+const relation = ref<Relation>({ view: '', leftKey: '', rightKey: '', kind: 'LEFT' })
+const relatedFields = ref<Record<string, string>>({})
+const joinPreview = ref<JoinPreview>()
 const keyword = ref('')
 const policy = ref<Policy>()
-const candidates = computed(() => directory.value?.datasets.filter((d) => d.body.published) ?? [])
+const candidates = computed(() => directory.value?.versions ?? [])
+const sourceDetail = ref<{ item: Asset<Source>; detail: ConnectionDetail }>()
+const chosenView = ref('')
+const sourceFields = ref<Field[]>()
+const engineFilter = ref('')
+const checkFilter = ref('')
+const reviewing = ref<Asset<Dataset>>()
+const reviewImpact = ref<ModelImpact>()
+const versionToRetire = ref('')
 const allowed = computed(() =>
   sources.value
     ? directory.value?.canManage
@@ -62,8 +106,22 @@ const labels: Record<string, string> = {
   CHANNEL: '渠道',
 }
 const connection = (key: string) => directory.value?.bindings.find((b) => b.key === key)
+const fileEngine = computed(() => ['EXCEL', 'CSV'].includes(engine.value))
+const bindingOptions = computed(() => directory.value?.bindings.filter((b) => b.engine === engine.value && !b.key.startsWith('direct_')) ?? [])
+const sourceResults = computed(() => directory.value?.sources.filter((s) =>
+  `${s.body.name} ${s.body.binding}`.toLowerCase().includes(keyword.value.trim().toLowerCase())
+  && (!engineFilter.value || connection(s.body.binding)?.engine === engineFilter.value)
+  && (!checkFilter.value || checkStatus(s) === checkFilter.value)) ?? [])
+const engineOptions = computed(() => [...new Set(directory.value?.bindings.map((b) => b.engine))])
 const link = (key: string) => directory.value?.sources.find((s) => s.id === key)?.body
+const editableSources = computed(() => directory.value?.sources.filter((s) => !s.body.disabled || s.id === source.value) ?? [])
 const views = computed(() => connection(link(source.value)?.binding ?? '')?.views ?? [])
+const relatedViews = computed(() => views.value.filter((item) => item !== view.value))
+const mainFields = computed(() => fields.value.filter((f) => !Object.hasOwn(relatedFields.value, f.key)))
+const rightKeys = computed(() => {
+  const left = mainFields.value.find((f) => f.key === relation.value.leftKey)
+  return fields.value.filter((f) => Object.hasOwn(relatedFields.value, f.key) && f.type === left?.type)
+})
 const results = computed(
   () =>
     directory.value?.datasets.filter((d) => {
@@ -75,22 +133,30 @@ const results = computed(
           .toLowerCase()
           .includes(keyword.value.trim().toLowerCase()) &&
         (!sourceFilter.value || def.source === sourceFilter.value) &&
-        (!state.value || (state.value === 'open' ? !!d.body.version : hasChanges(d)))
+        (!state.value || (state.value === 'open' ? !!d.body.version && !d.body.retired : d.body.submittedBy != null || hasChanges(d)))
       )
     }) ?? [],
 )
 const detail = computed(
   () =>
-    results.value.find((d) => d.id === active.value && d.body.published) ??
-    results.value.find((d) => d.body.published),
+    results.value.find((d) => d.id === active.value && d.body.published && !d.body.retired) ??
+    results.value.find((d) => d.body.published && !d.body.retired),
 )
 const editing = computed(() => directory.value?.datasets.find((d) => d.id === id.value))
-const draft = computed(() => ({
+const draft = computed<Definition>(() => ({
   name: name.value.trim(),
   source: source.value,
   view: view.value,
   fields: fields.value.filter((f) => selected.value.includes(f.key)),
+  grain: grain.value.trim() || undefined,
+  join: relation.value.view ? { ...relation.value } : undefined,
+  relatedFields: relation.value.view
+    ? Object.fromEntries(Object.entries(relatedFields.value).filter(([key]) => selected.value.includes(key)))
+    : undefined,
 }))
+const validDraft = computed(() => !!view.value && !!name.value.trim() && selected.value.length > 0 && selected.value.length <= 64
+  && (!relation.value.view || rightKeys.value.some((f) => relatedFields.value[f.key] === relation.value.rightKey)))
+watch(draft, () => { joinPreview.value = undefined }, { deep: true })
 const changes = computed(() => fieldChanges(editing.value?.body.published, draft.value))
 const affected = computed(
   () => editing.value && impact(editing.value, library.value?.current ?? [], directory.value?.policies ?? []),
@@ -99,12 +165,31 @@ const usedBy = (id: string) =>
   directory.value?.datasets
     .filter((d) => [d.body.published, d.body.draft].some((def) => def?.source === id))
     .map((d) => (d.body.draft ?? d.body.published)?.name)
+function checkStatus(item: Asset<Source>) {
+  if (item.body.disabled) return 'disabled'
+  const current = directory.value?.checks[item.id]
+  return current?.sourceRevision === item.revision ? current.state : 'unchecked'
+}
+const stateLabels: Record<string, string> = {
+  READY: '正常', BINDING_UNAVAILABLE: '登记不可用', DATABASE_UNAVAILABLE: '数据库不可达', VIEW_UNAVAILABLE: '读取失败',
+  INVALID_SCHEMA: '字段不符合要求', unchecked: '待检查', disabled: '已停用',
+}
+const dateLabel = (value: string) => new Date(value).toLocaleString('zh-CN', { hour12: false })
+const reviewChanges = computed(() => reviewing.value?.body.draft
+  ? fieldChanges(reviewing.value.body.published, reviewing.value.body.draft) : [])
+const retireVersions = computed(() => reviewing.value ? directory.value?.retirable[reviewing.value.id] ?? [] : [])
 const policyCount = computed(() => directory.value?.policies.filter((p) => p.body.enabled).length ?? 0)
 const badPolicy = computed(
   () =>
     policy.value?.enabled &&
     (Object.keys(columns) as (keyof typeof columns)[]).some((k) => !policy.value![k].length),
 )
+function toggleField(ref: string, field: string) {
+  const fields = policy.value?.modelFields
+  if (!fields) return
+  const selected = fields[ref] ?? []
+  fields[ref] = selected.includes(field) ? selected.filter((key) => key !== field) : [...selected, field]
+}
 const schemaFilter = ref('')
 const fieldRows = computed(() =>
   fields.value.filter((f) =>
@@ -114,6 +199,11 @@ const fieldRows = computed(() =>
 function close() {
   panel.value = ''
   preview.value = undefined
+  joinPreview.value = undefined
+  sourceDetail.value = undefined
+  reviewing.value = undefined
+  reviewImpact.value = undefined
+  directPassword.value = ''
   error.value = ''
   status.value = ''
 }
@@ -132,8 +222,11 @@ async function perform(task: () => Promise<void>) {
     error.value =
       code === 409
         ? '记录已被修改或仍有引用，请刷新后重试。'
+        : code === 422 ? '关联视图中的匹配字段有重复值。请先整理为每个键一条记录，再继续。'
         : code === 400
           ? '请检查字段名称、类型、授权选项与数据视图。'
+          : code === 413
+            ? '文件超过 2 MB，请缩小文件后再导入。'
           : code === 503
             ? '连接不可用，请核对服务端配置和视图权限。'
             : e instanceof ApiError
@@ -148,7 +241,7 @@ async function refresh() {
   if (props.metrics && !sources.value && !access.value) library.value = await api<Library>('metrics')
   directory.value = data
 }
-function edit(item?: Asset<Source> | Asset<Dataset> | Asset<Policy>) {
+function edit(item?: Asset<Source> | Asset<Dataset> | Asset<Policy>, start?: ModelStart) {
   close()
   schemaFilter.value = ''
   revision.value = item?.revision ?? 0
@@ -159,7 +252,22 @@ function edit(item?: Asset<Source> | Asset<Dataset> | Asset<Policy>) {
   if (sources.value) {
     const body = item?.body as Source | undefined
     name.value = body?.name ?? ''
-    binding.value = body?.binding ?? d.bindings[0].key
+    purpose.value = body?.purpose ?? ''
+    engine.value = body ? connection(body.binding)?.engine ?? 'MYSQL' : d.canDirectConnect ? 'MYSQL' : d.canImport ? 'EXCEL' : 'MYSQL'
+    connectionMode.value = (body ? body.binding.startsWith('direct_') : d.canDirectConnect) ? 'direct' : 'registered'
+    resetDirect()
+    binding.value = body?.binding ?? bindingOptions.value[0]?.key ?? ''
+    upload.value = undefined
+    uploadRegion.value = ''
+    uploadChannel.value = ''
+    uploadSheet.value = 1
+    if (item && connectionMode.value === 'direct') perform(async () => {
+      const saved = await api<ConnectionDetail>('data/manage', { action: 'connection', id: item.id, revision: 0 })
+      if (saved.direct) {
+        directSettings.value = saved.direct
+        directViewNames.value = saved.direct.views.join('\n')
+      }
+    })
   } else if (access.value) {
     policy.value = item
       ? JSON.parse(JSON.stringify(item.body))
@@ -172,69 +280,218 @@ function edit(item?: Asset<Source> | Asset<Dataset> | Asset<Policy>) {
           dimensions: [],
           metrics: [],
           datasets: [],
+          modelFields: {},
         }
     if (policy.value) {
-      const active = candidates.value.map((d) => d.id + '@' + d.body.version)
+      const active = candidates.value.map((d) => d.ref)
       const kept = policy.value.datasets.filter((x) => active.includes(x))
-      if (kept.length !== policy.value.datasets.length) status.value = '部分明细授权版本已失效，保存前请重新核对。'
+      const modelFields = policy.value.modelFields ?? {}
+      policy.value.modelFields = Object.fromEntries(Object.entries(modelFields).filter(([ref]) => active.includes(ref)))
+      if (kept.length !== policy.value.datasets.length || Object.keys(modelFields).length !== Object.keys(policy.value.modelFields).length)
+        status.value = '部分明细授权版本已失效，保存前请重新核对。'
       policy.value.datasets = kept
     }
   } else {
     const def = (item?.body as Dataset | undefined)?.draft
     name.value = def?.name ?? ''
-    source.value = def?.source ?? d.sources[0].id
-    view.value = def?.view ?? views.value[0]
+    grain.value = def?.grain ?? ''
+    source.value = def?.source ?? start?.source ?? d.sources.find((s) => !s.body.disabled)?.id ?? ''
+    view.value = def?.view ?? start?.view ?? views.value[0] ?? ''
     fields.value = []
     selected.value = []
-    inspect(def?.fields)
+    inspect(def)
   }
 }
+function changeEngine() {
+  const available = bindingOptions.value.find((b) => b.key !== 'ledger')
+  binding.value = available?.key ?? ''
+  upload.value = undefined
+  uploadSheet.value = 1
+  resetDirect()
+  status.value = error.value = ''
+}
+function resetDirect() {
+  directSettings.value = {
+    engine: engine.value, host: '', port: defaultPort[engine.value] ?? 0, database: '',
+    schema: engine.value === 'POSTGRESQL' ? 'public' : '', username: '', tls: false, views: [],
+  }
+  directViewNames.value = directPassword.value = ''
+}
+function chooseFile(event: Event) {
+  upload.value = (event.target as HTMLInputElement).files?.[0]
+}
+function importFile() {
+  const file = upload.value
+  if (!file || !uploadRegion.value || !uploadChannel.value) return
+  perform(async () => {
+    const body = new FormData()
+    body.set('file', file)
+    body.set('name', name.value.trim())
+    body.set('engine', engine.value)
+    body.set('region', uploadRegion.value)
+    body.set('channel', uploadChannel.value)
+    body.set('sheet', String(fileEngine.value && engine.value === 'EXCEL' ? uploadSheet.value : 1))
+    const saved = await api<Asset<Source>>('data/import', body)
+    close()
+    await refresh()
+    status.value = `已导入「${saved.body.name}」，可从授权视图进入建模。`
+  })
+}
 function changeSource() {
-  view.value = views.value[0]
+  view.value = views.value[0] ?? ''
   inspect()
 }
-function inspect(saved?: Field[]) {
+function inspect(saved?: Definition) {
   fields.value = []
   selected.value = []
+  relatedFields.value = {}
+  relation.value = saved?.join ? { ...saved.join } : { view: '', leftKey: '', rightKey: '', kind: 'LEFT' }
   if (!view.value) return
   perform(async () => {
-    const schema = await api<Field[]>('data/manage', {
-      action: 'inspect',
-      revision: 0,
-      id: source.value,
-      view: view.value,
-    })
-    fields.value = schema.map((f) => saved?.find((x) => x.key === f.key && x.type === f.type) ?? f)
-    selected.value = (saved ?? schema).map((f) => f.key)
+    const schema = await readFields(view.value)
+    fields.value = schema.map((f) => saved?.fields.find((x) => x.key === f.key && x.type === f.type) ?? f)
+    if (relation.value.view) await loadRelated(saved)
+    selected.value = (saved?.fields ?? schema).map((f) => f.key).filter((key) => fields.value.some((f) => f.key === key))
+  })
+}
+function readFields(view: string) {
+  return api<Field[]>('data/manage', { action: 'inspect', revision: 0, id: source.value, view })
+}
+async function loadRelated(saved?: Definition) {
+  const schema = await readFields(relation.value.view)
+  const used = new Set(mainFields.value.map((f) => f.key))
+  const origins = new Map(Object.entries(saved?.relatedFields ?? {}).map(([alias, key]) => [key, alias]))
+  const related: Field[] = []
+  const mapping: Record<string, string> = {}
+  for (const field of schema) {
+    const savedAlias = origins.get(field.key)
+    const prefix = ('related_' + field.key.toLowerCase()).slice(0, 59)
+    let alias = savedAlias ?? prefix
+    for (let suffix = 2; used.has(alias); suffix++) alias = prefix + '_' + suffix
+    used.add(alias)
+    mapping[alias] = field.key
+    const former = saved?.fields.find((f) => f.key === alias && f.type === field.type)
+    related.push(former ?? { ...field, key: alias, name: ('关联 · ' + field.name).slice(0, 64) })
+  }
+  fields.value = [...mainFields.value, ...related]
+  relatedFields.value = mapping
+}
+function changeRelated() {
+  fields.value = mainFields.value
+  selected.value = selected.value.filter((key) => !Object.hasOwn(relatedFields.value, key))
+  relatedFields.value = {}
+  relation.value.leftKey = relation.value.rightKey = ''
+  if (relation.value.view) perform(loadRelated)
+}
+function previewJoin() {
+  perform(async () => {
+    joinPreview.value = await api<JoinPreview>('data/manage', { action: 'previewJoin', revision: 0, dataset: draft.value })
   })
 }
 function save(action: string) {
-  if (
-    action === 'publish' &&
-    editing.value?.body.version &&
-    !window.confirm('发布后旧版本的授权和指标将无法继续使用。已核对依赖并安排迁移？')
-  )
-    return
   perform(async () => {
     const base = { action, id: id.value, revision: revision.value }
-    if (sources.value) {
-      await api('data/manage', {
+    if (sources.value && isDirect.value && directSettings.value) {
+      const settings = directSettings.value
+      const input = { ...base, action: action === 'test' ? 'testDirect' : 'saveDirect',
+        source: { name: name.value.trim(), purpose: purpose.value.trim() || undefined },
+        direct: {
+          settings: { ...settings, host: settings.host.trim(), database: settings.database.trim(),
+            schema: settings.schema.trim(), username: settings.username.trim(), views: directViews.value },
+          password: directPassword.value || undefined,
+        },
+      }
+      const result = await api<ConnectionCheck>('data/manage', input)
+      if (action === 'test') {
+        status.value = checkLabels[result.state]
+        return
+      }
+    } else if (sources.value) {
+      const result = await api<ConnectionCheck>('data/manage', {
         ...base,
-        source: { binding: binding.value, name: name.value.trim() || (action === 'test' ? '连接检查' : '') },
+        source: {
+          binding: binding.value, name: name.value.trim() || (action === 'test' ? '连接检查' : ''),
+          purpose: purpose.value.trim() || undefined,
+        },
       })
       if (action === 'test') {
-        status.value = '连接成功，授权视图与字段检查通过。'
+        await refresh()
+        status.value = checkLabels[result.state]
         return
       }
     } else if (access.value) {
-      await api('data/access', { revision: revision.value, policy: policy.value })
+      const body = policy.value!
+      const modelFields = Object.fromEntries(Object.entries(body.modelFields).filter(([, keys]) => keys.length))
+      await api('data/access', { revision: revision.value, policy: { ...body, modelFields } })
     } else {
       const dataset = draft.value
       await api('data/manage', { ...base, dataset })
     }
     close()
     await refresh()
-    status.value = action === 'publish' ? '已发布新版本。请复核关联的数据授权。' : '已保存'
+    status.value = action === 'submit' ? '已提交复核。' : '已保存'
+  })
+}
+function openConnection(item: Asset<Source>) {
+  close()
+  perform(async () => {
+    const detail = await api<ConnectionDetail>('data/manage', { action: 'connection', id: item.id, revision: 0 })
+    sourceDetail.value = { item, detail }
+    chosenView.value = ''
+    sourceFields.value = undefined
+    panel.value = item.body.name + ' · 连接详情'
+  })
+}
+function inspectSource() {
+  const item = sourceDetail.value?.item
+  sourceFields.value = undefined
+  if (!item || !chosenView.value) return
+  perform(async () => {
+    sourceFields.value = await api<Field[]>('data/manage', { action: 'inspect', id: item.id, view: chosenView.value, revision: 0 })
+  })
+}
+const matchingModel = computed(() => directory.value?.datasets.find((asset) =>
+  !asset.body.retired && asset.body.published?.source === sourceDetail.value?.item.id
+  && asset.body.published?.view === chosenView.value))
+function switchConnection(item: Asset<Source>) {
+  if (!item.body.disabled && !window.confirm('停用后，该连接的模型、指标和作品将暂停取数。确定停用？')) return
+  perform(async () => {
+    await api('data/manage', { id: item.id, revision: item.revision, action: item.body.disabled ? 'enableSource' : 'disableSource' })
+    close()
+    await refresh()
+    status.value = item.body.disabled ? '连接已恢复。' : '连接已停用。'
+  })
+}
+function openReview(item: Asset<Dataset>) {
+  close()
+  reviewing.value = item
+  versionToRetire.value = ''
+  panel.value = '检查与发布 · ' + (item.body.draft ?? item.body.published)?.name
+  loadImpact()
+}
+function loadImpact() {
+  const item = reviewing.value
+  reviewImpact.value = undefined
+  if (!item?.body.version) return
+  perform(async () => {
+    reviewImpact.value = await api<ModelImpact>('data/publish', {
+      action: 'impact', id: item.id, revision: item.revision,
+      version: versionToRetire.value ? Number(versionToRetire.value.split('@').at(-1)) : undefined,
+    })
+  })
+}
+function review(action: string) {
+  const item = reviewing.value
+  if (!item) return
+  if (action === 'retire' && !window.confirm('停用后，引用这个版本的指标与作品将无法取数。确定停用？')) return
+  perform(async () => {
+    await api('data/publish', {
+      action, id: item.id, revision: item.revision,
+      version: action === 'retire' ? Number(versionToRetire.value.split('@').at(-1)) : undefined,
+    })
+    close()
+    await refresh()
+    status.value = action === 'approve' ? '已发布新版本。请核对新版本授权。' : action === 'reject' ? '已退回草稿。' : '版本已停用。'
   })
 }
 function remove(item: Asset<Source> | Asset<Dataset>) {
@@ -255,7 +512,9 @@ function show(item: Asset<Dataset>) {
     panel.value = item.body.published!.name + ' · 已发布 v' + item.body.version
   })
 }
-perform(refresh)
+perform(refresh).then(() => {
+  if (props.modelStart && directory.value?.canManage) edit(undefined, props.modelStart)
+})
 </script>
 
 <template>
@@ -266,7 +525,7 @@ perform(refresh)
         <p>
           {{
             sources
-              ? '使用服务器登记的只读连接。测试时会检查全部授权视图。'
+              ? '直接配置只读数据库连接，或上传 Excel、CSV 文件。'
               : access
                 ? '按 StaffOS 用户或主组织分配数据，个人策略优先。'
                 : '维护业务字段和已发布版本。预览最多显示 20 条授权记录。'
@@ -274,7 +533,7 @@ perform(refresh)
         </p>
       </div>
       <div class="controls">
-        <input v-if="!sources && !access" v-model="keyword" placeholder="搜索数据集" type="search" />
+        <input v-if="!access" v-model="keyword" :placeholder="'搜索' + title" type="search" />
         <button :disabled="busy" @click="perform(refresh)">刷新</button>
         <button v-if="allowed" class="primary" :disabled="busy" @click="edit()">新增{{ title }}</button>
       </div>
@@ -284,8 +543,15 @@ perform(refresh)
     <p v-if="!directory && busy">正在加载…</p>
     <div v-if="directory" class="data-toolbar">
       <template v-if="sources">
-        <b>{{ directory.sources.length }} 个数据源</b><span>{{ directory.bindings.length }} 个登记连接</span>
-        <span>只读访问 · 连接凭据由部署方管理</span>
+        <b>{{ sourceResults.length }} 个连接</b>
+        <select aria-label="按数据库筛选" v-model="engineFilter">
+          <option value="">全部数据库</option>
+          <option v-for="entry in engineOptions" :key="entry" :value="entry">{{ engineLabels[entry] }}</option>
+        </select>
+        <select aria-label="按检查状态筛选" v-model="checkFilter">
+          <option value="">全部状态</option>
+          <option v-for="(label, code) in stateLabels" :key="code" :value="code">{{ label }}</option>
+        </select>
       </template>
       <template v-else-if="access">
         <b>已启用 {{ policyCount }}</b
@@ -301,11 +567,11 @@ perform(refresh)
         >
           {{ label }}
         </button>
-        <select v-if="directory.sources.length" aria-label="按数据源筛选" v-model="sourceFilter">
-          <option value="">全部数据源</option>
+        <select v-if="directory.sources.length" aria-label="按数据连接筛选" v-model="sourceFilter">
+          <option value="">全部连接</option>
           <option v-for="s in directory.sources" :key="s.id" :value="s.id">{{ s.body.name }}</option>
         </select>
-        <span>{{ results.length }} 个数据集</span>
+        <span>{{ results.length }} 个数据模型</span>
       </template>
     </div>
     <section v-if="directory" class="sheet table">
@@ -313,22 +579,23 @@ perform(refresh)
         <thead>
           <tr>
             <th>名称</th>
-            <th>数据库</th>
+            <th>连接类型</th>
             <th>连接引用</th>
-            <th>授权视图</th>
-            <th>下游数据集</th>
+            <th>检查状态</th>
+            <th>下游模型</th>
             <th>操作</th>
           </tr>
         </thead>
         <tbody>
-          <tr v-for="s in directory.sources" :key="s.id">
-            <td>{{ s.body.name }}</td>
-            <td>{{ connection(s.body.binding)?.engine ?? '不可用' }}</td>
+          <tr v-for="s in sourceResults" :key="s.id">
+            <td><button @click="openConnection(s)">{{ s.body.name }}</button></td>
+            <td>{{ engineLabels[connection(s.body.binding)?.engine ?? ''] ?? '不可用' }}</td>
             <td>{{ s.body.binding }}</td>
-            <td>{{ connection(s.body.binding)?.views.join('、') }}</td>
+            <td>{{ stateLabels[checkStatus(s)] }}</td>
             <td>{{ usedBy(s.id)?.join('、') || '暂无引用' }}</td>
             <td>
               <button @click="edit(s)">{{ s.id === 'ledger' ? '检查' : '编辑' }}</button
+              ><button v-if="s.id !== 'ledger'" @click="switchConnection(s)">{{ s.body.disabled ? '恢复' : '停用' }}</button
               ><button v-if="s.id !== 'ledger'" @click="remove(s)">删除</button>
             </td>
           </tr>
@@ -359,7 +626,7 @@ perform(refresh)
       <table v-else>
         <thead>
           <tr>
-            <th>数据集</th>
+            <th>数据模型</th>
             <th>来源视图</th>
             <th>字段</th>
             <th>版本</th>
@@ -376,19 +643,21 @@ perform(refresh)
             <td>{{ (d.body.published ?? d.body.draft)?.view }}</td>
             <td>{{ (d.body.published ?? d.body.draft)?.fields.length }}</td>
             <td>
-              {{ d.body.version ? '已发布 v' + d.body.version : '草稿'
-              }}<span v-if="d.body.version && hasChanges(d)"> · 有修改</span>
+              {{ d.body.version ? (d.body.retired ? '已停用 v' : '已发布 v') + d.body.version : '草稿'
+              }}<span v-if="d.body.submittedBy != null"> · 待复核</span><span v-else-if="d.body.version && hasChanges(d)"> · 有修改</span>
             </td>
             <td>
-              <button v-if="d.body.version && directory.canPreview" @click="show(d)">预览</button>
+              <button v-if="d.body.version && !d.body.retired && directory.canPreview" @click="show(d)">预览</button>
               <button v-if="d.id !== 'sales' && directory.canManage" @click="edit(d)">编辑</button>
-              <button v-if="!d.body.version" @click="remove(d)">删除</button>
+              <button v-if="d.id !== 'sales' && directory.canPublish && (d.body.submittedBy != null || d.body.version)" @click="openReview(d)">检查与发布</button>
+              <button v-if="!d.body.version && directory.canManage" @click="remove(d)">删除</button>
             </td>
           </tr>
         </tbody>
       </table>
       <p v-if="access && !directory.policies.length" class="empty">暂无扩展授权。初始化账户由部署配置维护。</p>
-      <p v-if="!sources && !access && !results.length" class="empty">暂无匹配的数据集</p>
+      <p v-if="sources && !sourceResults.length" class="empty">暂无匹配的连接</p>
+      <p v-if="!sources && !access && !results.length" class="empty">暂无匹配的数据模型</p>
     </section>
     <DatasetInspector
       v-if="directory && !sources && !access && detail && !busy"
@@ -422,21 +691,156 @@ perform(refresh)
           </table>
           <p v-if="!preview.rows.length">没有符合权限的记录</p>
         </div>
+        <fieldset v-else-if="sourceDetail" :disabled="busy">
+          <p>{{ engineLabels[connection(sourceDetail.item.body.binding)?.engine ?? ''] ?? '不可用' }} · {{ stateLabels[checkStatus(sourceDetail.item)] }}</p>
+          <p v-if="sourceDetail.detail.file">{{ sourceDetail.detail.file.rows }} 行<span v-if="sourceDetail.detail.file.sheet"> · {{ sourceDetail.detail.file.sheet }}</span></p>
+          <p v-if="sourceDetail.detail.direct">
+            {{ sourceDetail.detail.direct.host }}:{{ sourceDetail.detail.direct.port }}/{{ sourceDetail.detail.direct.database }}
+            <span v-if="sourceDetail.detail.direct.tls"> · TLS</span>
+          </p>
+          <p v-if="sourceDetail.item.body.purpose">{{ sourceDetail.item.body.purpose }}</p>
+          <label>授权视图
+            <select v-model="chosenView" @change="inspectSource" :disabled="sourceDetail.item.body.disabled">
+              <option value="">选择视图</option>
+              <option v-for="entry in connection(sourceDetail.item.body.binding)?.views" :key="entry">{{ entry }}</option>
+            </select>
+          </label>
+          <div v-if="sourceFields" class="table">
+            <table>
+              <thead><tr><th>物理字段</th><th>业务名称</th><th>类型</th></tr></thead>
+              <tbody>
+                <tr v-for="f in sourceFields" :key="f.key"><td>{{ f.key }}</td><td>{{ f.name }}</td><td>{{ f.type }}</td></tr>
+              </tbody>
+            </table>
+            <div class="actions">
+              <button v-if="matchingModel && directory.canPreview" @click="show(matchingModel)">预览已发布模型</button>
+              <button class="primary" v-if="directory.canManage" @click="emit('createModel', { source: sourceDetail.item.id, view: chosenView })">从此视图建模</button>
+            </div>
+          </div>
+          <div class="review">
+            <b>相关模型</b><p>{{ usedBy(sourceDetail.item.id)?.join('、') || '暂无引用' }}</p>
+            <b>检查记录</b>
+            <ul v-if="sourceDetail.detail.checks.length">
+              <li v-for="check in sourceDetail.detail.checks" :key="check.revision">
+                {{ dateLabel(check.body.at) }} · 用户 {{ check.actor }} · 连接修订 {{ check.body.sourceRevision }} · {{ checkLabels[check.body.state] }}
+              </li>
+            </ul>
+            <p v-else>暂无检查记录</p>
+            <b>配置变更</b>
+            <ul v-if="sourceDetail.detail.changes.length">
+              <li v-for="change in sourceDetail.detail.changes" :key="change.revision">
+                {{ dateLabel(change.at) }} · 用户 {{ change.actor }} · v{{ change.revision }} ·
+                {{ change.revision === 1 ? '创建' : '更新' }} · {{ change.body.disabled ? '停用' : '启用' }}
+              </li>
+            </ul>
+            <p v-else>暂无配置变更</p>
+          </div>
+        </fieldset>
+        <fieldset v-else-if="reviewing" :disabled="busy">
+          <p v-if="reviewImpact">
+            v{{ versionToRetire ? versionToRetire.split('@').at(-1) : reviewing.body.version }} 的已记录依赖 ·
+            {{ reviewImpact.metrics }} 个指标 · {{ reviewImpact.studies }} 份分析 · {{ reviewImpact.boards }} 张看板 ·
+            {{ reviewImpact.subscriptions }} 个报告订阅 · {{ reviewImpact.policies }} 条授权
+          </p>
+          <template v-if="reviewing.body.submittedBy != null && reviewing.body.draft">
+            <p>提交人 {{ reviewing.body.submittedBy }} · {{ reviewing.body.draft.view }} · {{ reviewing.body.draft.grain }}</p>
+            <p v-if="reviewing.body.draft.join">
+              {{ joinLabels[reviewing.body.draft.join.kind] }} ·
+              {{ reviewing.body.draft.view }}.{{ reviewing.body.draft.join.leftKey }} =
+              {{ reviewing.body.draft.join.view }}.{{ reviewing.body.draft.join.rightKey }}
+            </p>
+            <div class="review">
+              <b>发布差异</b>
+              <ul v-if="reviewChanges.length"><li v-for="change in reviewChanges" :key="change">{{ change }}</li></ul>
+              <p v-else>字段与上一版一致</p>
+              <ul><li v-for="f in reviewing.body.draft.fields" :key="f.key">{{ f.name }} · {{ f.key }} · {{ roles[f.role] }}</li></ul>
+              <p>旧版本继续按原授权执行。请核对受影响作品后再迁移。</p>
+            </div>
+            <div class="actions">
+              <button @click="review('reject')">退回草稿</button>
+              <button class="primary" @click="review('approve')">批准发布</button>
+            </div>
+          </template>
+          <template v-if="retireVersions.length">
+            <label>要停用的版本
+              <select v-model="versionToRetire" @change="loadImpact">
+                <option value="">选择版本</option>
+                <option v-for="version in retireVersions" :key="version.ref" :value="version.ref">{{ version.name }} · v{{ version.ref.split('@').at(-1) }}</option>
+              </select>
+            </label>
+            <button :disabled="!versionToRetire || !reviewImpact" @click="review('retire')">停用所选版本</button>
+          </template>
+        </fieldset>
         <fieldset v-else :disabled="busy">
           <label v-if="!access">名称<input v-model="name" maxlength="64" :disabled="id === 'ledger'" /></label>
           <template v-if="sources">
-            <label
-              >服务器连接<select v-model="binding" :disabled="id === 'ledger'" @change="status = ''">
-                <option v-for="b in directory.bindings" :key="b.key" :value="b.key">
-                  {{ b.engine }} · {{ b.key }}
-                </option>
-              </select></label
-            >
-            <p>授权视图 · {{ connection(binding)?.views.join('、') }}</p>
-            <div class="actions">
-              <button @click="save('test')">测试连接</button
-              ><button v-if="id !== 'ledger'" class="primary" @click="save('source')">保存数据源</button>
-            </div>
+            <label v-if="!id">来源类型
+              <select v-model="engine" aria-label="来源类型" @change="changeEngine">
+                <optgroup v-for="group in sourceTypes" :key="group.label" :label="group.label">
+                  <option v-for="entry in group.engines" :key="entry" :value="entry">{{ engineLabels[entry] }}</option>
+                </optgroup>
+              </select>
+            </label>
+            <template v-if="!id && fileEngine">
+              <template v-if="directory.canImport">
+                <label>选择文件<input type="file" :accept="engine === 'EXCEL' ? '.xlsx' : '.csv'" @change="chooseFile" /></label>
+                <label v-if="engine === 'EXCEL'">工作表序号<input type="number" v-model.number="uploadSheet" min="1" /></label>
+                <label>数据区域<select v-model="uploadRegion">
+                  <option value="">选择区域</option>
+                  <option v-for="entry in directory.importScope.regions" :key="entry">{{ entry }}</option>
+                </select></label>
+                <label>数据渠道<select v-model="uploadChannel">
+                  <option value="">选择渠道</option>
+                  <option v-for="entry in directory.importScope.channels" :key="entry">{{ entry }}</option>
+                </select></label>
+                <p>文件首行为字段名，最大 2 MB。整份文件归入所选区域与渠道。</p>
+                <div class="actions">
+                  <button class="primary" :disabled="!upload || !name.trim() || !uploadRegion || !uploadChannel || !Number.isInteger(uploadSheet) || uploadSheet < 1" @click="importFile">导入并保存</button>
+                </div>
+              </template>
+              <p v-else>当前账号或部署未启用文件导入。</p>
+            </template>
+            <template v-else>
+              <label v-if="!id && directory.canDirectConnect">连接配置
+                <select v-model="connectionMode" aria-label="连接配置" @change="status = ''">
+                  <option value="direct">直接填写</option>
+                  <option value="registered">选择已登记连接</option>
+                </select>
+              </label>
+              <template v-if="isDirect && directSettings">
+                <label>数据库地址<input v-model="directSettings.host" maxlength="253" placeholder="主机名或 IPv4 地址" /></label>
+                <label>端口<input type="number" v-model.number="directSettings.port" min="1" max="65535" /></label>
+                <label>数据库<input v-model="directSettings.database" maxlength="63" /></label>
+                <label v-if="engine === 'POSTGRESQL'">Schema<input v-model="directSettings.schema" maxlength="63" /></label>
+                <label>用户名<input v-model="directSettings.username" maxlength="64" autocomplete="off" /></label>
+                <label>密码
+                  <input type="password" v-model="directPassword" maxlength="512" autocomplete="new-password"
+                    :placeholder="id ? '留空继续使用已保存密码' : undefined" />
+                </label>
+                <label><input type="checkbox" v-model="directSettings.tls" />启用 TLS</label>
+                <label>授权视图
+                  <textarea v-model="directViewNames" rows="3" placeholder="例如 orders_v、products_v，使用逗号或换行分隔" />
+                </label>
+                <p>使用可读取这些视图的只读账号，可以先测试连通性再填写视图。</p>
+              </template>
+              <template v-else>
+                <label v-if="!fileEngine">服务器连接<select v-model="binding" :disabled="id === 'ledger'" @change="status = ''">
+                  <option value="" disabled>选择已登记连接</option>
+                  <option v-for="b in bindingOptions.filter((entry) => id || entry.key !== 'ledger')" :key="b.key" :value="b.key">
+                    {{ engineLabels[b.engine] }} · {{ b.key }}
+                  </option>
+                </select></label>
+                <p v-if="binding">授权视图 · {{ connection(binding)?.views.join('、') }}</p>
+                <p v-else>该类型需要部署方先登记只读连接。</p>
+              </template>
+              <label v-if="id !== 'ledger'">用途<input v-model="purpose" maxlength="64" /></label>
+              <div class="actions">
+                <button :disabled="isDirect ? !directComplete : !binding" @click="save('test')">测试连接</button>
+                <button v-if="id !== 'ledger'"
+                  :disabled="!name.trim() || (isDirect ? !directComplete || !directViews.length : !binding)"
+                  class="primary" @click="save('source')">保存数据连接</button>
+              </div>
+            </template>
           </template>
           <template v-else-if="access && policy">
             <label
@@ -457,14 +861,18 @@ perform(refresh)
                 >
               </div>
               <div class="checks">
-                <strong>额外授权明细</strong>
-                <label v-for="d in candidates" :key="d.id"
-                  ><input v-model="policy.datasets" type="checkbox" :value="d.id + '@' + d.body.version" />{{
-                    d.body.published?.name
-                  }}
-                  v{{ d.body.version }}</label
+                <strong>现有明细授权</strong>
+                <label v-for="entry in candidates.filter((v) => v.legacy)" :key="entry.ref"
+                  ><input v-model="policy.datasets" type="checkbox" :value="entry.ref" />{{ entry.name }} v{{ entry.ref.split('@').at(-1) }}</label
                 >
-                <p>明细预览还需全部金额指标、两个分组权限及平台预览许可。</p>
+                <p>现有明细授权需要全部销售指标、区域和渠道分组权限。</p>
+              </div>
+              <div v-for="entry in candidates.filter((v) => !v.legacy)" :key="entry.ref" class="checks">
+                <strong>{{ entry.name }} v{{ entry.ref.split('@').at(-1) }}</strong>
+                <label v-for="f in entry.fields" :key="f.key">
+                  <input :checked="policy.modelFields[entry.ref]?.includes(f.key)" type="checkbox"
+                    @change="toggleField(entry.ref, f.key)" />{{ f.name }}
+                </label>
               </div>
             </template>
             <div class="actions">
@@ -474,18 +882,50 @@ perform(refresh)
           </template>
           <template v-else>
             <label
-              >数据源<select
+              >数据连接<select
                 v-model="source"
+                aria-label="数据连接"
                 @change="changeSource"
               >
-                <option v-for="s in directory.sources" :key="s.id" :value="s.id">{{ s.body.name }}</option>
+                <option v-for="s in editableSources" :key="s.id" :value="s.id" :disabled="s.body.disabled">{{ s.body.name }}</option>
               </select></label
             >
+            <label>每行代表什么<input v-model="grain" maxlength="64" placeholder="例如一笔入账事件" /></label>
             <label
-              >视图<select v-model="view" @change="inspect()">
+              >主视图<select v-model="view" aria-label="主视图" @change="inspect()">
                 <option v-for="v in views" :key="v">{{ v }}</option>
               </select></label
             >
+            <template v-if="relatedViews.length || relation.view">
+              <label>关联视图
+                <select v-model="relation.view" aria-label="关联视图" @change="changeRelated">
+                  <option value="">无（单表）</option>
+                  <option v-for="item in relatedViews" :key="item">{{ item }}</option>
+                </select>
+              </label>
+              <template v-if="relation.view">
+                <label>关联方式
+                  <select v-model="relation.kind" aria-label="关联方式">
+                    <option value="LEFT">左关联 · 保留主视图全部记录</option>
+                    <option value="INNER">内关联 · 仅保留匹配记录</option>
+                  </select>
+                </label>
+                <label>主视图关联字段
+                  <select v-model="relation.leftKey" aria-label="主视图关联字段" @change="relation.rightKey = ''">
+                    <option value="">选择字段</option>
+                    <option v-for="field in mainFields" :key="field.key" :value="field.key">{{ field.key }} · {{ field.type }}</option>
+                  </select>
+                </label>
+                <label>关联视图匹配字段
+                  <select v-model="relation.rightKey" aria-label="关联视图匹配字段" :disabled="!relation.leftKey">
+                    <option value="">选择相同类型的字段</option>
+                    <option v-for="field in rightKeys" :key="field.key" :value="relatedFields[field.key]">
+                      {{ relatedFields[field.key] }} · {{ field.type }}
+                    </option>
+                  </select>
+                </label>
+              </template>
+            </template>
             <div class="checks">
               <input v-model="schemaFilter" type="search" placeholder="搜索业务名称或物理字段" /><span
                 >选用 {{ selected.length }} / {{ fields.length }} 个字段</span
@@ -498,12 +938,16 @@ perform(refresh)
                     <th>字段</th>
                     <th>业务名称</th>
                     <th>角色</th>
+                    <th>说明</th>
                   </tr>
                 </thead>
                 <tbody>
                   <tr v-for="f in fieldRows" :key="f.key">
                     <td>
-                      <label><input type="checkbox" v-model="selected" :value="f.key" />{{ f.key }}</label>
+                      <label>
+                        <input type="checkbox" v-model="selected" :value="f.key" />
+                        {{ relatedFields[f.key] ? relation.view + '.' + relatedFields[f.key] : f.key }}
+                      </label>
                       <p>{{ f.type }}</p>
                     </td>
                     <td><input :aria-label="f.key + ' 的名称'" v-model="f.name" maxlength="64" /></td>
@@ -512,6 +956,7 @@ perform(refresh)
                         <option v-for="(v, k) in roles" :key="k" :value="k">{{ v }}</option>
                       </select>
                     </td>
+                    <td><input :aria-label="f.key + ' 的说明'" v-model="f.description" maxlength="240" /></td>
                   </tr>
                 </tbody>
               </table>
@@ -522,15 +967,31 @@ perform(refresh)
                 <li v-for="(change, i) in changes" :key="i">{{ change }}</li>
               </ul>
               <p v-if="editing?.body.version">
-                新版本将使旧版授权和指标失效。当前可见的关联指标：{{
+                旧版本保留原授权。当前可见的关联指标：{{
                   library ? affected?.metrics.map((m) => m.spec.name).join('、') || '无' : '未获查看权限'
                 }}。扩展授权：{{ directory.canAuthorize ? affected?.policies.length : '未获查看权限' }}。
               </p>
             </div>
             <div class="actions">
-              <button @click="save('save')">保存草稿</button
-              ><button class="primary" @click="save('publish')">发布数据集</button>
+              <button v-if="relation.view && directory.canPreview" :disabled="!validDraft" @click="previewJoin">预览关联结果</button>
+              <button :disabled="!validDraft" @click="save('save')">保存草稿</button>
+              <button class="primary" :disabled="!validDraft || !grain.trim()" @click="save('submit')">提交复核</button>
             </div>
+            <section v-if="joinPreview" aria-label="关联预览">
+              <p>主视图 {{ joinPreview.summary.mainRows }} 行 · 关联结果 {{ joinPreview.summary.resultRows }} 行 ·
+                未匹配 {{ joinPreview.summary.unmatchedRows }} 行（其中空关联键 {{ joinPreview.summary.emptyKeys }} 行）</p>
+              <div class="table">
+                <table v-if="joinPreview.preview.rows.length">
+                  <thead><tr><th v-for="field in joinPreview.preview.fields" :key="field.key">{{ field.name }}</th></tr></thead>
+                  <tbody>
+                    <tr v-for="(row, index) in joinPreview.preview.rows" :key="index">
+                      <td v-for="field in joinPreview.preview.fields" :key="field.key">{{ row[field.key] ?? '—' }}</td>
+                    </tr>
+                  </tbody>
+                </table>
+                <p v-else>没有符合权限和关联条件的记录</p>
+              </div>
+            </section>
           </template>
         </fieldset>
       </form>

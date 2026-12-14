@@ -57,10 +57,7 @@ export function useStudy(initial?: Query) {
     live = false
   })
   const result = computed(() => report.value?.result)
-  const dataset = (metric: Release) =>
-    data.value?.datasets.find(
-      (item) => item.id === metric.spec.dataset && item.body.version === metric.spec.version,
-    )?.body.published
+  const dataset = (metric: Release) => data.value?.modelDefinitions[metric.spec.dataset + '@' + metric.spec.version]
   const metrics = computed(() => library.value?.current.filter((m) => dataset(m)) ?? [])
   const metric = (k: string) => metrics.value.find((m) => key(m) === k)
   const dimensions = (release: Release) =>
