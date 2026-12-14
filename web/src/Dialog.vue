@@ -6,9 +6,11 @@ import type { Directory, Asset } from './data'
 import MetricResult from './MetricResult.vue'
 import Visual from './Visual.vue'
 
-defineProps<{ studies: boolean }>()
+const props = defineProps<{ studies: boolean; channels: string[]; seed?: Pick<Result, 'batch' | 'query'> }>()
+const context = ref(props.seed)
 const emit = defineEmits<{ study: [plan: Query] }>()
 interface Turn {
+  parent?: string | null
   dataset: string
   version: number
   title: string
@@ -62,7 +64,28 @@ const hints = computed(() => {
       .map((r) => when + r.spec.name + (group ? '按' + group.name + '拆分' : '')) ?? []
   )
 })
+const search = ref('')
+const filtered = computed(
+  () =>
+    history.value?.recent.filter((t) =>
+      [t.body.title, t.body.rating, ...Object.values(t.body.query.filters)]
+        .join(' ')
+        .includes(search.value.trim()),
+    ) ?? [],
+)
+const trail = computed(() => {
+  const items: Asset<Turn>[] = []
+  let item = parent.value
+  while (item && items.length < 40) {
+    items.unshift(item)
+    const parentId: string | null | undefined = item.body.parent
+    item = history.value?.recent.find((t) => t.id === parentId)
+  }
+  return items
+})
+const chart = ref('BAR')
 function reset(item?: Asset<Turn>) {
+  context.value = undefined
   if (item) dataset.value = item.body.dataset
   parent.value = item
   reply.value = undefined
@@ -102,7 +125,13 @@ function load() {
     history.value = h
     library.value = lib
     data.value = d
-    dataset.value = available.value[0]?.id ?? ''
+    const origin =
+      context.value && lib.current.find((m) => m.code + '@' + m.version === context.value?.query.metric)
+    if (context.value && !origin) {
+      context.value = undefined
+      throw new ApiError(409)
+    }
+    dataset.value = origin?.spec.dataset ?? available.value[0]?.id ?? ''
   })
 }
 function ask(text: string) {
@@ -112,13 +141,16 @@ function ask(text: string) {
     version: active.value.body.version,
     question: text.trim(),
     parent: parent.value?.id,
+    context: context.value,
   }
   perform(async () => {
     reply.value = undefined
     const answer = await api<Reply>('dialog/ask', input)
+    chart.value = answer.chart
     reply.value = answer
     if (answer.turn) {
       question.value = ''
+      context.value = undefined
       parent.value = answer.turn
       history.value!.recent = [answer.turn, ...history.value!.recent].slice(0, 40)
     }
@@ -159,6 +191,32 @@ load()
     <p v-if="history && !active">暂无获准问数的已发布指标。</p>
     <template v-if="active">
       <section class="sheet askbox">
+        <div v-if="context" class="trail">
+          <h2>继续当前分析</h2>
+          <p>
+            {{ library?.current.find((m) => m.code + '@' + m.version === context?.query.metric)?.spec.name }} ·
+            {{ context.query.start ?? '全部日期' }}
+            {{ context.query.end ? '至 ' + context.query.end + '（不含）' : '' }} ·
+            {{ Object.values(context.query.filters).join(' / ') || '授权范围内全部' }}
+          </p>
+          <div class="hints" v-if="active.body.published?.fields.some((f) => f.key === 'channel')">
+            <button v-for="ch in channels.slice(0, 5)" :key="ch" @click="ask('只看' + ch)" :disabled="busy">
+              只看{{ ch }}
+            </button>
+          </div>
+        </div>
+        <div class="hints trail" v-if="trail.length">
+          <b>追问路径</b>
+          <button
+            v-for="(item, i) in trail"
+            :key="item.id"
+            :aria-pressed="item.id === parent?.id"
+            :disabled="busy"
+            @click="reset(item)"
+          >
+            {{ i + 1 }} · {{ item.body.title }}
+          </button>
+        </div>
         <p v-if="parent">
           当前上下文 · {{ parent.body.title }} · {{ parent.body.query.start ?? '全部日期' }}
           {{ parent.body.query.end ? '至 ' + parent.body.query.end + '（不含）' : '' }}
@@ -174,7 +232,7 @@ load()
           <button class="primary" :disabled="busy || !question.trim()">{{ busy ? '查询中…' : '发送' }}</button>
         </form>
         <p v-if="reply?.clarify" role="status">{{ reply.clarify }}</p>
-        <div class="hints">
+        <div class="hints" v-if="!context">
           <button v-for="s in hints" :key="s" :disabled="busy" @click="ask(s)">{{ s }}</button>
         </div>
       </section>
@@ -189,11 +247,17 @@ load()
           {{ result.metric.spec.meaning }} · {{ ops[result.metric.spec.op] }} · {{ groupLabel }} ·
           {{ Object.values(result.query.filters).join(' / ') || '全部授权范围' }}
         </p>
-        <Visual
-          v-if="['BAR', 'LINE'].includes(reply.chart) && result.rows.length"
-          :result="result"
-          :kind="reply.chart"
-        />
+        <div class="hints" v-if="result.rows.length">
+          <button
+            v-for="(name, k) in { BAR: '柱形图', LINE: '折线图', TABLE: '只看数据' }"
+            :key="k"
+            :aria-pressed="chart === k"
+            @click="chart = k"
+          >
+            {{ name }}
+          </button>
+        </div>
+        <Visual v-if="['BAR', 'LINE'].includes(chart) && result.rows.length" :result="result" :kind="chart" />
         <button v-if="studies" class="primary" @click="emit('study', result.query)">进入深度分析</button>
         <MetricResult :result="result" />
         <div v-if="history?.rate" class="hints">
@@ -212,7 +276,9 @@ load()
       <details v-if="history?.recent.length" class="sheet askbox">
         <summary>我的问数历史（{{ history.recent.length }}）</summary>
         <p>选择一条记录继续追问。历史只保存解析后的条件，不保存问题原文和结果。</p>
-        <button class="turn" v-for="item in history.recent" :key="item.id" :disabled="busy" @click="reset(item)">
+        <input type="search" aria-label="查找问数历史" placeholder="查找指标、筛选值或评价" v-model="search" />
+        <p v-if="!filtered.length">没有匹配的记录</p>
+        <button class="turn" v-for="item in filtered" :key="item.id" :disabled="busy" @click="reset(item)">
           {{ item.body.title }} · {{ new Date(item.body.created).toLocaleString('zh-CN') }} {{ item.body.rating }}
         </button>
       </details>
@@ -254,6 +320,9 @@ load()
 .hints [aria-pressed='true'] {
   background: #246b51;
   color: white;
+}
+.trail {
+  padding-bottom: 12px;
 }
 .answer {
   margin: 20px 0;

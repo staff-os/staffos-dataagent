@@ -41,7 +41,7 @@ class SalesController {
 
 	record Catalog(String topic, String source, String planner, List<Definition> metrics, List<Dimension> dimensions, List<String> regions,
 		List<String> channels, boolean canQuery, boolean canAsk,
-		boolean studies, boolean operations, boolean jobs, boolean reports, boolean spaces, boolean boards, boolean dialog,
+		boolean studies, boolean boardEdit, boolean operations, boolean jobs, boolean reports, boolean spaces, boolean boards, boolean dialog,
 		boolean metricsCenter, boolean dataCenter, boolean manageData, boolean manageAccess, Snapshot snapshot) {
 	}
 
@@ -72,7 +72,7 @@ class SalesController {
 		return new Catalog("sales@3", config.demo() ? "demo" : "postgresql", config.endpoint() == null ? "rules" : "llm",
 			scope.metrics().stream().map(m -> m.definition).toList(), scope.dimensions(), scope.visibleRegions(), scope.visibleChannels(), scope.canQuery(),
 			scope.canAsk(), explore && actor.has("data:read") && actor.has("study:read") && actor.has("study:run"),
-			actor.steward() && actor.has("ops:read"), explore && actor.has("run:submit") && actor.has("run:read"),
+			boards && actor.has("board:edit"), actor.steward() && actor.has("ops:read"), explore && actor.has("run:submit") && actor.has("run:read"),
 			explore && actor.has("report:read") && actor.has("report:run"), boards && actor.has("space:read"), boards, dialog,
 			actor.has("metric:read"), actor.has("data:read"),
 			actor.steward() && actor.has("data:manage"), actor.steward() && actor.has("access:manage"), batch);

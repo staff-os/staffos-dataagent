@@ -1,16 +1,18 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { Catalog } from '../sales'
-import { key, shift, type Query } from '../metrics'
+import { key, shift, type Result, type Query } from '../metrics'
 import { label, amount, signed, period, useStudy, type Chart } from './study'
 import QueryBar from './QueryBar.vue'
+import PublishBoard from './PublishBoard.vue'
 import Drivers from './Drivers.vue'
 import MetricResult from '../MetricResult.vue'
 import MetricLineage from '../catalog/MetricLineage.vue'
 import Visual from '../Visual.vue'
 
 const props = defineProps<{ info: Catalog; initial?: Query }>()
-const emit = defineEmits<{ ask: [] }>()
+const emit = defineEmits<{ ask: [result: Result]; board: [id: string]; report: [plan: Query] }>()
+const publishing = ref(false)
 const {
   library,
   shelf,
@@ -52,6 +54,18 @@ const nextFields = computed(() =>
   ),
 )
 const next = computed(() => nextFields.value.find((f) => f.key === drill.value))
+const canContinue = computed(() => {
+  const q = result.value?.query
+  return (
+    !!q &&
+    q.groups.length <= 1 &&
+    Object.keys(q.filters).every((k) => ['region', 'channel'].includes(k)) &&
+    (!q.time || fields.value.find((f) => f.role === 'TIME')?.key === q.time)
+  )
+})
+function describeChange(value: number) {
+  return value === 0 ? '持平' : (value > 0 ? '增加' : '减少') + amount(Math.abs(value), unit.value)
+}
 const unit = computed(() => result.value?.metric.spec.unit ?? '')
 const path = computed(() =>
   steps.value.map((s) => {
@@ -86,7 +100,20 @@ function dig(labels: (string | null)[]) {
         </p>
       </div>
       <div class="controls">
-        <button v-if="info.dialog" @click="emit('ask')">用自然语言提问</button>
+        <button v-if="info.boardEdit && result" :disabled="busy" class="primary" @click="publishing = true">
+          组合成仪表板
+        </button>
+        <button v-if="info.reports && result" :disabled="busy" @click="emit('report', result.query)">
+          生成分析报告
+        </button>
+        <button
+          v-if="info.dialog && result"
+          :disabled="!canContinue || busy"
+          :title="canContinue ? '带入指标、日期和当前筛选' : '问数仅支持一个分组及区域、渠道筛选'"
+          @click="emit('ask', result)"
+        >
+          带条件追问
+        </button>
         <button @click="mode = mode === 'records' ? 'chart' : 'records'" :aria-pressed="mode === 'records'">
           我的分析（{{ shelf?.items.length ?? 0 }}）
         </button>
@@ -136,7 +163,7 @@ function dig(labels: (string | null)[]) {
       <div class="brief" v-if="report.drivers.length && result.total.change !== null">
         <b>变化摘要</b>
         <span
-          >{{ result.metric.spec.name }}较对比期{{ signed(result.total.change, unit) }}。变化幅度最大的是{{
+          >{{ result.metric.spec.name }}较对比期{{ describeChange(result.total.change) }}。变化幅度最大的是{{
             label(report.drivers[0].labels)
           }}（{{ signed(report.drivers[0].change, unit) }}）。</span
         >
@@ -239,6 +266,14 @@ function dig(labels: (string | null)[]) {
         <button class="primary" :disabled="!title.trim()" @click="persist()">保存路径</button>
       </div>
     </fieldset>
+    <PublishBoard
+      v-if="publishing"
+      :title="title"
+      :steps="steps"
+      :path="path"
+      @close="publishing = false"
+      @open="emit('board', $event)"
+    />
   </main>
 </template>
 

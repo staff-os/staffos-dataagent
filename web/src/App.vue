@@ -17,9 +17,18 @@ import {
 const Operations = defineAsyncComponent(() => import('./Operations.vue'))
 const Reports = defineAsyncComponent(() => import('./Reports.vue'))
 const Spaces = defineAsyncComponent(() => import('./Spaces.vue'))
-import type { Query } from './metrics'
+import type { Query, Result } from './metrics'
 const Studio = defineAsyncComponent(() => import('./studio/AnalysisStudio.vue'))
+const seed = ref<Pick<Result, 'batch' | 'query'>>()
+function askFromResult(r: Result) {
+  navigate('dialog')
+  seed.value = { batch: r.batch, query: r.query }
+}
 const incoming = ref<Query>()
+function report(query: Query) {
+  navigate('reports')
+  incoming.value = query
+}
 function study(query: Query) {
   navigate('studio')
   incoming.value = query
@@ -94,6 +103,7 @@ const visible = computed(() => ({
 function navigate(key: keyof typeof sections) {
   sourceDataset.value = ''
   boardId.value = ''
+  seed.value = undefined
   incoming.value = undefined
   section.value = key
   if (key === 'sales' && !data.value) load()
@@ -187,6 +197,7 @@ function filter(event: Event, key: 'channel' | 'region') {
   load({ [key]: selected })
 }
 function expire() {
+  seed.value = undefined
   incoming.value = undefined
   section.value = 'sales'
   info.value = data.value = undefined
@@ -264,13 +275,32 @@ init()
       v-if="section === 'studio' && info?.studies"
       :info="info"
       :initial="incoming"
-      @ask="navigate('dialog')"
+      @ask="askFromResult"
+      @board="showBoard"
+      @report="report"
     />
     <Operations v-else-if="section === 'operations' && info?.operations" />
-    <Reports v-else-if="section === 'reports' && info?.reports" />
+    <Reports
+      :initial="incoming"
+      :studies="!!info?.studies"
+      @study="study"
+      v-else-if="section === 'reports' && info?.reports"
+    />
     <Spaces v-else-if="section === 'spaces' && info?.spaces" @open="showBoard" />
-    <Boards :initial="boardId" v-else-if="section === 'boards' && info?.boards" :catalog="info" />
-    <Dialog :studies="!!info?.studies" @study="study" v-else-if="section === 'dialog' && info?.dialog" />
+    <Boards
+      @study="study"
+      @report="report"
+      :initial="boardId"
+      v-else-if="section === 'boards' && info?.boards"
+      :catalog="info"
+    />
+    <Dialog
+      :channels="info?.channels ?? []"
+      :seed="seed"
+      :studies="!!info?.studies"
+      @study="study"
+      v-else-if="section === 'dialog' && info?.dialog"
+    />
     <Metrics
       :dataset="sourceDataset"
       :studies="!!info?.studies"

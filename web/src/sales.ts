@@ -19,6 +19,7 @@ export interface Catalog {
   planner: 'rules' | 'llm'
   canAsk: boolean
   studies: boolean
+  boardEdit: boolean
   operations: boolean
   jobs: boolean
   reports: boolean

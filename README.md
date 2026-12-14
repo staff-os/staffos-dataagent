@@ -1,6 +1,6 @@
 # StaffOS DataAgent
 
-StaffOS 商业智能子产品 1.2，产品键 `analytics`。支持[智能报告与订阅](docs/analytics/reports.md)、[项目空间与作品协作](docs/analytics/spaces.md)、[仪表板与自助分析](docs/analytics/boards.md)、[多轮智能问数](docs/analytics/dialog.md)、[指标中心与通用查询](docs/analytics/metrics.md)、[数据中心与独立元数据库](docs/analytics/data-center.md)。支持 MySQL 和 PostgreSQL 只读视图、StaffOS 会话与数据授权。默认 Compose 只在本机提供 H2 演示。
+StaffOS 商业智能子产品 1.3，产品键 `analytics`。支持[智能报告与订阅](docs/analytics/reports.md)、[项目空间与作品协作](docs/analytics/spaces.md)、[仪表板与自助分析](docs/analytics/boards.md)、[多轮智能问数](docs/analytics/dialog.md)、[指标中心与通用查询](docs/analytics/metrics.md)、[数据中心与独立元数据库](docs/analytics/data-center.md)。支持 MySQL 和 PostgreSQL 只读视图、StaffOS 会话与数据授权。默认 Compose 只在本机提供 H2 演示。
 
 **[按分析流程使用](docs/analytics/workflow.md)** · **[离线部署与运行管理](docs/analytics/operations.md)** · **[打开接入指南](docs/analytics/integration.md)** · [实际运行清单](src/main/resources/META-INF/platform-manifest.yaml) · [授权示例](deploy/policy.example.json) · [隔离验收](tests/integration.py) · [1.0 测试报告](docs/analytics/validation-1.0.md)
 
@@ -8,7 +8,7 @@ StaffOS 商业智能子产品 1.2，产品键 `analytics`。支持[智能报告�
 
 ## 先看效果
 
-使用 StaffOS 登录后，点击「DataAgent 智能分析」。门户实例使用标有“验收样本”的独立 PostgreSQL 数据和 Qwen3。请勿在问题中输入敏感信息。有深度分析权限时，首页支持对比、分组贡献、交叉分析和保存路径。以下周报步骤需先点击左侧「销售周报」。
+使用 StaffOS 登录后，点击「DataAgent 智能分析」。门户实例使用标有“验收样本”的独立 PostgreSQL 数据和 Qwen3。请勿在问题中输入敏感信息。首页按权限提供分组贡献、净额拆解、交叉分析和个人分析路径。可把多步分析组合成仪表板，或带条件追问、生成报告和配置周期提醒。以下周报步骤需先点击左侧「销售周报」。
 
 当前工作目录存在本地构建产物时，Windows 双击 `start-demo.cmd`。本机使用 Ubuntu-24.04 中的 Docker Engine，请保留显示日志的窗口，看到容器 healthy 后用浏览器打开 [销售周报](http://127.0.0.1:21120/)。未启动 Docker 的主机需要先准备 Docker Engine 与 Compose。脚本检测到 Windows Docker CLI 时直接使用该 CLI，否则走 WSL。
 

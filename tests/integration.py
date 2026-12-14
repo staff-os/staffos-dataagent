@@ -222,7 +222,7 @@ def verify_studies(call):
     asset = call("studies/save", edit, "manager")
     saved = dict(edit, id=asset["id"], revision=1)
     assert not call("studies", sid="reviewer")["items"]
-    assert not "result" in call("studies", sid="manager")["items"][0]["body"]
+    assert "result" not in call("studies", sid="manager")["items"][0]["body"]
     call("studies/save", saved, "reviewer", 403)
     call("studies/save", saved, "manager")
     call("studies/save", saved, "manager", 409)
@@ -263,6 +263,31 @@ def verify_boards(call):
     linked = call("boards/render", drill, "manager")
     assert linked[0]["total"]["value"] == 35000000 and linked[0]["query"]["groups"] == ["channel"]
     assert linked[1]["total"]["value"] == 45000000
+    q = linked[0]["query"]
+    bound = dict(start=q["start"], end=q["end"], filters=q["filters"])
+    tile = dict(directory["boards"][0]["body"]["tiles"][0], groups=["channel"], bounds=bound, window="FIXED")
+    work = call("boards/save", dict(revision=0, board=dict(title="华东分析", tiles=[tile])), "manager")
+    view = dict(plan, id=work["id"])
+    assert call("boards/render", view, "manager")[0]["total"]["value"] == 35000000
+    assert call("boards/render", dict(view, filters={"channel": "线上"}), "manager")[0]["total"]["value"] == 25000000
+    call("boards/render", dict(view, filters={"region": "华北"}), "manager", 400)
+    template = dict(title="渠道报告", metric="NET@2", time="posted_day", cycle="WEEK", group="channel", threshold=10)
+    report = call("reports/run", dict(template=template, plan=q), "manager")
+    assert report["result"]["total"]["value"] == 35000000 and any("华东" in line for line in report["evidence"])
+    assert (
+        call("reports/run", dict(template=dict(template, filters={"region": "华东"})), "manager")["result"]["total"][
+            "value"
+        ]
+        == 35000000
+    )
+    call("reports/run", dict(template=template, plan=dict(q, filters={"region": "华南"})), "manager", 403)
+    carry = dict(dataset="sales", version=1, question="只看线上", context=dict(query=q, batch=linked[0]["batch"]))
+    assert call("dialog/ask", carry, "manager")["result"]["total"]["value"] == 25000000
+    call("dialog/ask", dict(carry, context=dict(query=q, batch="old")), "manager", 409)
+    call(
+        "dialog/ask", dict(carry, context=dict(query=dict(q, filters={"region": "未知"}), batch="old")), "manager", 403
+    )
+    print("组件固定范围、联动冲突、精确报告与周期模板验证通过")
     call("boards/render", dict(plan, filters={"region": "华南"}), "manager", 403)
     call("boards/render", dict(drill, dimension="tenant_id"), "manager", 400)
     board = directory["boards"][1]["body"]

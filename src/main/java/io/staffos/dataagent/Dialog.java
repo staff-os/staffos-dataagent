@@ -25,7 +25,9 @@ import io.staffos.dataagent.Warehouse.Role;
 
 @Service
 class Dialog {
-	record Ask(String dataset, int version, String question, String parent) {
+	record Context(Query query, String batch) {
+	}
+	record Ask(String dataset, int version, String question, String parent, Context context) {
 	}
 
 	record Turn(String dataset, int version, String parent, String title, Intent intent, Query query, String batch, Instant created, String rating) {
@@ -92,6 +94,23 @@ class Dialog {
 			t.batch(), t.created(), f.rating()));
 	}
 
+	// 从分析页转入时只接受问数协议能完整表达的条件，所有字段和范围再次按登录身份解析。
+	private Turn fromStudy(Actor actor, Ask req, List<Release> metrics, List<Field> groups, String date) {
+		actor.require("study:run");
+		actor.require("study:read");
+		var q = req.context().query();
+		if (q == null || req.parent() != null) throw SalesPlan.invalid();
+		explorer.validate(actor, q);
+		if (q.groups().size() > 1 || q.time() != null && !q.time().equals(date)
+			|| !Set.of("region", "channel").containsAll(q.filters().keySet())) throw SalesPlan.invalid();
+		String metric = metrics.stream().filter(m -> m.key().equals(q.metric())).map(m -> m.spec().name()).findFirst().orElseThrow(SalesScope::denied);
+		String group = q.groups().isEmpty() ? null : groups.stream().filter(g -> g.key().equals(q.groups().get(0)))
+			.map(Field::name).findFirst().orElseThrow(SalesScope::denied);
+		Period period = q.start() == null ? Period.ALL : Period.KEEP;
+		var intent = new Intent(metric, group, q.filters().get("region"), q.filters().get("channel"), period, q.compare() == null ? Compare.NONE : q.compare());
+		return new Turn(req.dataset(), req.version(), null, metric, intent, q, req.context().batch(), Instant.now(), null);
+	}
+
 	Reply ask(Actor a, Ask req, Runnable confirm) {
 		allowed(a);
 		if (req.question() == null || req.question().isBlank() || req.question().length() > 180) throw SalesPlan.invalid();
@@ -105,7 +124,7 @@ class Dialog {
 		var options = new Options(metrics.stream().map(r -> new Word(r.spec().name(), r.spec().aliases(), r.spec().meaning())).toList(),
 			groups.stream().map(Field::name).toList(), names.contains("region") ? a.scope().visibleRegions() : List.of(),
 			names.contains("channel") ? a.scope().visibleChannels() : List.of(), date != null);
-		Turn previous = req.parent() == null ? null : owned(a, req.parent()).body();
+		Turn previous = req.context() != null ? fromStudy(a, req, metrics, groups, date) : req.parent() == null ? null : owned(a, req.parent()).body();
 		if (previous != null && (!previous.dataset().equals(req.dataset()) || previous.version() != req.version())) throw Metadata.conflict();
 		var suggestions = new ArrayList<String>();
 		if (!groups.isEmpty()) {

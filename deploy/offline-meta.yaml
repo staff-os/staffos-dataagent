@@ -1,5 +1,5 @@
 # 只在接入模式下叠加。
 services:
   analytics-meta:
-    image: staffos-dataagent-postgres:1.2.0
+    image: staffos-dataagent-postgres:1.3.0
     pull_policy: never

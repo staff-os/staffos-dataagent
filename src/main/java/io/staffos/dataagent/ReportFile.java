@@ -23,7 +23,7 @@ final class ReportFile {
 		var r = report.result();
 		var lines = new ArrayList<String>();
 		lines.add(report.title());
-		lines.add(r.query().start() + " 至 " + r.query().end() + "（不含）  ·  " + r.dataset() + "  ·  " + r.metric().spec().name() + " v" + r.metric().version());
+		lines.add((r.query().start() == null ? "全部可用日期" : r.query().start() + " 至 " + r.query().end() + "（不含）") + "  ·  " + r.dataset() + "  ·  " + r.metric().spec().name() + " v" + r.metric().version());
 		lines.add(report.summary());
 		lines.addAll(report.evidence());
 		lines.add("数据依据 · " + (r.batch() == null ? "实时视图" : r.batch()) + "  ·  " + r.metric().spec().meaning());

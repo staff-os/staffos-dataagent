@@ -15,8 +15,10 @@ import io.staffos.dataagent.StaffAccess.Actor;
 @Service
 class Boards {
 	enum Chart { BAR, LINE, PIE, PIVOT, TABLE, NUMBER }
-	enum Window { WEEK, MONTH, ALL }
-	record Tile(String title, String metric, Chart chart, List<String> groups, Window window, String time, Compare compare, boolean wide) {
+	enum Window { WEEK, MONTH, ALL, FIXED }
+	record Bounds(LocalDate start, LocalDate end, Map<String, String> filters) {
+	}
+	record Tile(String title, String metric, Chart chart, List<String> groups, Window window, String time, Compare compare, boolean wide, Bounds bounds) {
 	}
 	record Board(String title, List<Tile> tiles) {
 	}
@@ -43,7 +45,7 @@ class Boards {
 	}
 
 	private static Tile sale(String title, String metric, Chart chart, String... keys) {
-		return new Tile(title, metric, chart, List.of(keys), Window.WEEK, "posted_day", Compare.PREVIOUS, chart == Chart.PIVOT);
+		return new Tile(title, metric, chart, List.of(keys), Window.WEEK, "posted_day", Compare.PREVIOUS, chart == Chart.PIVOT, null);
 	}
 
 	private static final List<Asset<Board>> EXAMPLES = List.of(
@@ -73,6 +75,10 @@ class Boards {
 				|| t.window() == null || t.compare() == null || t.groups().stream().anyMatch(Objects::isNull)
 				|| t.window() == Window.ALL && (t.time() != null || t.compare() != Compare.NONE)
 				|| t.window() != Window.ALL && t.time() == null) throw SalesPlan.invalid();
+			var bounds = t.bounds();
+			if (t.window() == Window.FIXED && (bounds == null || bounds.start() == null || bounds.end() == null)) throw SalesPlan.invalid();
+			if (bounds != null && (bounds.filters() == null || t.window() != Window.FIXED && (bounds.start() != null || bounds.end() != null)))
+				throw SalesPlan.invalid();
 			int size = t.groups().size();
 			boolean valid = switch (t.chart()) {
 				case PIVOT -> size == 2;
@@ -112,11 +118,24 @@ class Boards {
 			LocalDate end = switch (tile.window()) {
 				case WEEK -> datasets.weekEnd();
 				case MONTH -> datasets.today().withDayOfMonth(1);
+				case FIXED -> tile.bounds().end();
 				case ALL -> null;
 			};
-			LocalDate start = end == null ? null : tile.window() == Window.MONTH ? end.minusMonths(1) : end.minusWeeks(1);
+			LocalDate start = switch (tile.window()) {
+				case FIXED -> tile.bounds().start();
+				case WEEK -> end.minusWeeks(1);
+				case MONTH -> end.minusMonths(1);
+				case ALL -> null;
+			};
+			// 联动只允许收窄组件筛选。冲突时要求先清除联动，避免丢失原分析条件。
+			var merged = new java.util.LinkedHashMap<String, String>();
+			if (tile.bounds() != null) merged.putAll(tile.bounds().filters());
+			for (var entry : filters.entrySet()) {
+				String fixed = merged.putIfAbsent(entry.getKey(), entry.getValue());
+				if (fixed != null && !fixed.equals(entry.getValue())) throw SalesPlan.invalid();
+			}
 			var groups = drill != null && drill == results.size() ? List.of(dimension) : tile.groups();
-			var query = new Query(tile.metric(), groups, filters, tile.time(), start, end, tile.compare());
+			var query = new Query(tile.metric(), groups, merged, tile.time(), start, end, tile.compare());
 			var result = explorer.run(actor, query);
 			if (result.batch() != null) {
 				if (batch != null && !result.batch().equals(batch)) throw Metadata.conflict();

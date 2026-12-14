@@ -26,13 +26,23 @@ class Scheduling {
 @Service
 class Reports {
 	enum Cycle { DAY, WEEK, MONTH }
-	record Template(String title, String metric, String group, String time, Cycle cycle, int threshold) {
+	record Template(String title, String metric, String group, String time, Cycle cycle, int threshold, Map<String, String> filters) {
+		Template {
+			if (filters == null) filters = Map.of();
+		}
+
+		Template(String title, String metric, String group, String time, Cycle cycle, int threshold) {
+			this(title, metric, group, time, cycle, threshold, Map.of());
+		}
 	}
 	record Subscription(Template template, boolean enabled, int hour) {
 	}
 	record Update(String id, int revision, Subscription subscription) {
 	}
-	record Input(Template template, String subscription, LocalDate due) {
+	record Input(Template template, String subscription, LocalDate due, Explorer.Query plan) {
+		Input(Template template, String subscription, LocalDate due) {
+			this(template, subscription, due, null);
+		}
 	}
 	record Notice(String id, int revision, LocalDate due) {
 	}
@@ -65,7 +75,13 @@ class Reports {
 
 	Directory directory(Actor a) {
 		var keys = allowed(a);
-		var items = meta.personal(a, "subscription", Subscription.class).stream().filter(s -> keys.contains(s.body().template().metric())).toList();
+		var items = meta.personal(a, "subscription", Subscription.class).stream().filter(s -> {
+			var template = s.body().template();
+			var filters = template.filters();
+			return keys.contains(template.metric())
+				&& (!filters.containsKey("region") || a.scope().regions().contains(filters.get("region")))
+				&& (!filters.containsKey("channel") || a.scope().channels().contains(filters.get("channel")));
+		}).toList();
 		var notices = meta.notices(a).stream().filter(n -> items.stream()
 			.anyMatch(s -> s.id().equals(n.id()) && s.revision() == n.revision() && s.body().enabled())).toList();
 		return new Directory(items, notices, a.has("report:export"), a.has("report:subscribe"));
@@ -104,6 +120,12 @@ class Reports {
 
 	Report run(Actor a, Input input) {
 		var t = input.template();
+		if (input.plan() != null) {
+			if (t == null || input.subscription() != null || input.due() != null || !Datasets.label(t.title())
+				|| t.threshold() < 1 || t.threshold() > 1000 || !java.util.Objects.equals(t.metric(), input.plan().metric())) throw SalesPlan.invalid();
+			if (!allowed(a).contains(t.metric())) throw SalesScope.denied();
+			return describe(t, explorer.run(a, input.plan()));
+		}
 		LocalDate asOf = datasets.today();
 		if (input.subscription() != null) {
 			var dir = directory(a);
@@ -121,8 +143,11 @@ class Reports {
 			case WEEK -> end.minusWeeks(1);
 			case MONTH -> end.minusMonths(1);
 		};
-		var q = new Explorer.Query(t.metric(), List.of(t.group()), Map.of(), t.time(), start, end, Explorer.Compare.PREVIOUS);
-		var result = explorer.run(a, q);
+		var q = new Explorer.Query(t.metric(), List.of(t.group()), t.filters(), t.time(), start, end, Explorer.Compare.PREVIOUS);
+		return describe(t, explorer.run(a, q));
+	}
+
+	private Report describe(Template t, Explorer.Result result) {
 		var total = result.total();
 		var unit = result.metric().spec().unit();
 		boolean anomaly = total.growth() != null && total.growth().abs().compareTo(BigDecimal.valueOf(t.threshold())) >= 0;
@@ -141,6 +166,13 @@ class Reports {
 		}
 		if (ordered.size() < result.rows().size()) evidence.add("部分分组缺少可比期，未对缺失值补零。");
 		evidence.add("差额反映分组变化，业务原因需进一步核实。");
+		var plan = result.query();
+		evidence.add("数据版本 · " + result.dataset() + " v" + result.metric().spec().version() + " · "
+			+ (result.batch() == null ? "实时视图" : result.batch()));
+		evidence.add("拆分字段 · " + (plan.groups().isEmpty() ? "合计" : String.join(" / ", plan.groups())));
+		if (!plan.filters().isEmpty()) evidence.add("筛选条件 · " + plan.filters().entrySet().stream()
+			.sorted(Map.Entry.comparingByKey()).map(e -> e.getKey() + " = " + e.getValue()).collect(Collectors.joining("，")));
+		if (result.prior() != null) evidence.add("对比区间 · " + result.prior().start() + " 至 " + result.prior().end().minusDays(1));
 		return new Report(t.title(), summary, evidence, anomaly, result);
 	}
 }

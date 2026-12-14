@@ -65,14 +65,21 @@ class Spaces {
 		return lib.current().stream().map(Semantics.Release::key).collect(Collectors.toSet());
 	}
 
-	private static boolean visible(Asset<Board> board, Set<String> allowed) {
-		return board.body().tiles().stream().allMatch(t -> allowed.contains(t.metric()));
+	private static boolean visible(Actor a, Asset<Board> board, Set<String> allowed) {
+		return board.body().tiles().stream().allMatch(t -> {
+			if (!allowed.contains(t.metric())) return false;
+			if (t.bounds() == null) return true;
+			var filters = t.bounds().filters();
+			return (!filters.containsKey("region") || a.scope().regions().contains(filters.get("region")))
+				&& (!filters.containsKey("channel") || a.scope().channels().contains(filters.get("channel")));
+		});
 	}
 
 	List<Asset<Board>> available(Actor a, List<String> allowed) {
 		var personal = meta.personal(a, "board", Board.class);
 		var trash = prefs(a).body().trash();
-		var result = new ArrayList<>(personal.stream().filter(b -> !trash.contains(b.id())).toList());
+		var permitted = new HashSet<>(allowed);
+		var result = new ArrayList<>(personal.stream().filter(b -> !trash.contains(b.id()) && visible(a, b, permitted)).toList());
 		if (a.has("space:read")) result.addAll(shared(a, projects(a), new HashSet<>(allowed)));
 		return result;
 	}
@@ -86,7 +93,7 @@ class Spaces {
 				if (link.status() != Status.APPROVED || seen.contains(link.board())) continue;
 				var board = meta.find(a.tenant(), "board", link.board(), Board.class);
 				if (board.isEmpty() || board.get().owner() != project.owner() || board.get().revision() != link.revision()
-					|| trashed(a.tenant(), project.owner(), link.board()) || !visible(board.get(), allowed)) continue;
+					|| trashed(a.tenant(), project.owner(), link.board()) || !visible(a, board.get(), allowed)) continue;
 				seen.add(link.board());
 				result.add(board.get());
 			}
@@ -98,7 +105,7 @@ class Spaces {
 		a.require("space:read");
 		var keys = allowed(a);
 		var projects = projects(a);
-		var works = meta.personal(a, "board", Board.class).stream().filter(b -> visible(b, keys)).toList();
+		var works = meta.personal(a, "board", Board.class).stream().filter(b -> visible(a, b, keys)).toList();
 		var prefs = prefs(a).body();
 		var shown = new ArrayList<Asset<Project>>();
 		var pending = new ArrayList<Asset<Board>>();
@@ -107,7 +114,7 @@ class Spaces {
 			if (a.has("space:approve") && p.reviewers().contains(a.uid())) {
 				for (Link l : p.links()) if (l.status() == Status.PENDING)
 					meta.find(a.tenant(), "board", l.board(), Board.class)
-						.filter(b -> b.owner() == project.owner() && b.revision() == l.revision() && visible(b, keys))
+						.filter(b -> b.owner() == project.owner() && b.revision() == l.revision() && visible(a, b, keys))
 						.ifPresent(pending::add);
 			}
 			if (project.owner() == a.uid() || p.reviewers().contains(a.uid()) && a.has("space:approve")) shown.add(project);
@@ -125,7 +132,7 @@ class Spaces {
 
 	private Asset<Board> version(Actor a, String id, long owner, Integer revision) {
 		var b = meta.require(a.tenant(), "board", id, Board.class);
-		if (b.owner() != owner || !visible(b, allowed(a))) throw SalesScope.denied();
+		if (b.owner() != owner || !visible(a, b, allowed(a))) throw SalesScope.denied();
 		if (!Objects.equals(revision, b.revision()) || trashed(a.tenant(), owner, id)) throw Metadata.conflict();
 		return b;
 	}
@@ -197,13 +204,13 @@ class Spaces {
 			if (board.revision() != w.revision()) throw Metadata.conflict();
 			if ("history".equals(w.action())) {
 				var keys = allowed(a);
-				return meta.history(a, "board", w.id(), Board.class).stream().filter(b -> visible(b, keys)).toList();
+				return meta.history(a, "board", w.id(), Board.class).stream().filter(b -> visible(a, b, keys)).toList();
 			}
 			if ("restore".equals(w.action())) {
 				a.require("board:edit");
 				var old = meta.history(a, "board", w.id(), Board.class).stream().filter(b -> Objects.equals(b.revision(), w.version()))
 					.findFirst().orElseThrow(SalesScope::denied);
-				if (!visible(old, allowed(a))) throw SalesScope.denied();
+				if (!visible(a, old, allowed(a))) throw SalesScope.denied();
 				return meta.save(a, "board", w.id(), w.revision(), old.body());
 			}
 			if ("trash".equals(w.action())) {
