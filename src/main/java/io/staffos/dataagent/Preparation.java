@@ -12,11 +12,12 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.staffos.dataagent.Datasets.Definition;
 import io.staffos.dataagent.Warehouse.Field;
 import io.staffos.dataagent.Warehouse.Role;
 
-/** 数据准备只允许声明式步骤。先拼接授权行，再按顺序清洗，最后在相同权限分区内去重。 */
+/** 数据准备只允许声明式步骤。依次追加、清洗、计算和筛选，最后在同一权限分区内去重。 */
 final class Preparation {
 	enum Op { TRIM, UPPER, LOWER, REPLACE, EMPTY_NULL, FILL, REQUIRE, TO_NUMBER, TO_DATE, ABS, ROUND }
 	record Step(String key, Op op, String value, String replacement, String inputType) {
@@ -24,12 +25,14 @@ final class Preparation {
 	}
 	record Append(String source, String view, Map<String,String> mapping) {}
 	record Spec(List<Append> append, List<Step> steps, List<String> keys, String orderBy,
-			@com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) RowFilters.Rule filter,
+			@JsonInclude(JsonInclude.Include.NON_NULL) RowFilters.Rule filter,
+			@JsonInclude(JsonInclude.Include.NON_EMPTY) List<Calculations.Formula> calculations,
 			@JsonIgnore Definition original) {
+		Spec { calculations = calculations == null ? List.of() : calculations; }
 		Spec(List<Append> append, List<Step> steps, List<String> keys, String orderBy, Definition original) {
-			this(append, steps, keys, orderBy, null, original);
+			this(append, steps, keys, orderBy, null, List.of(), original);
 		}
-		Spec bind(Definition d) { return new Spec(append,steps,keys,orderBy,filter,d); }
+		Spec bind(Definition d) { return new Spec(append, steps, keys, orderBy, filter, calculations, original == null ? d : original); }
 		boolean uses(String id) { return append.stream().anyMatch(a -> id.equals(a.source())); }
 		boolean changesRows(String key) {
 			return filter != null && filter.uses(key) || keys.contains(key) || key.equals(orderBy) || steps.stream().anyMatch(s -> key.equals(s.key()) && s.op() == Op.REQUIRE);
@@ -43,13 +46,16 @@ final class Preparation {
 		if (p == null) return;
 		if (p.append() == null || p.steps() == null || p.keys() == null || p.steps().size() > 24 || p.append().size() > 3
 			|| p.keys().size() > 6 || new HashSet<>(p.keys()).size() != p.keys().size()
-			|| p.keys().isEmpty() && (p.orderBy() != null || p.steps().isEmpty() && p.append().isEmpty() && p.filter() == null)) throw SalesPlan.invalid();
+			|| p.keys().isEmpty() && (p.orderBy() != null || p.steps().isEmpty() && p.append().isEmpty() && p.filter() == null && p.calculations().isEmpty())) throw SalesPlan.invalid();
 		var fields = d.fields().stream().collect(Collectors.toMap(Field::key,Function.identity()));
-		RowFilters.compile(p.filter(), d.fields(), d.fields().stream().map(Field::key).toList());
+		var order = d.fields().stream().map(Field::key).toList();
+		Calculations.compile(d, order);
+		RowFilters.compile(p.filter(), d.fields(), order);
 		var editable = new HashSet<>(fields.keySet());
 		editable.removeAll(SCOPE);
 		if (!editable.containsAll(p.keys()) || p.orderBy() != null && (!editable.contains(p.orderBy()) || p.keys().contains(p.orderBy())))
 			throw SalesPlan.invalid();
+		for (var f : p.calculations()) editable.remove(f.key());
 		var origins = new HashSet<>(List.of(d.source() + "/" + d.view()));
 		for (var a : p.append()) {
 			if (a == null || !Datasets.label(a.source()) || !Warehouse.identifier(a.view()) || !origins.add(a.source()+"/"+a.view())
@@ -96,7 +102,7 @@ final class Preparation {
 	static Definition raw(Definition d) {
 		if (d.preparation() == null) return d;
 		var originals = d.preparation().steps().stream().filter(Step::converts).collect(Collectors.toMap(Step::key,Step::inputType));
-		var fields = d.fields().stream().map(f -> originals.containsKey(f.key())
+		var fields = d.fields().subList(0,d.fields().size()-d.preparation().calculations().size()).stream().map(f -> originals.containsKey(f.key())
 			? new Field(f.key(),f.name(),Role.DIMENSION,originals.get(f.key()),f.description()) : f).toList();
 		return new Definition(d.name(),d.source(),d.view(),fields,d.grain(),d.join(),d.relatedFields());
 	}

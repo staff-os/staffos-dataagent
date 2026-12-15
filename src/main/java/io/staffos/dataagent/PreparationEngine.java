@@ -25,7 +25,7 @@ import io.staffos.dataagent.Warehouse.Table;
 final class PreparationEngine {
 	private static final Semaphore SLOTS = new Semaphore(2);
 	record Counts(long input, long appended, long changed, long filtered, long duplicates, long output, List<Long> affected,
-			long excluded, List<Long> groupHits) {}
+			long excluded, List<Long> groupHits, List<Long> zeroDivisors) {}
 	record Completed(Table table, Counts counts) {}
 	record Preview(Datasets.Preview preview, Counts counts) {}
 	private final JdbcTemplate jdbc;
@@ -36,6 +36,7 @@ final class PreparationEngine {
 	private final List<Integer> positions;
 	private final Table table;
 	private final RowFilters filters;
+	private final Calculations calculations;
 	private long remaining = 512L * 1024 * 1024;
 	private long input, appended, changed, filtered;
 	private final long[] affected;
@@ -68,6 +69,7 @@ final class PreparationEngine {
 		var all = new LinkedHashSet<>(List.of("tenant_id","region","channel"));
 		model.fields().forEach(f -> all.add(f.key()));
 		this.keys = List.copyOf(all);
+		this.calculations = Calculations.compile(model, keys);
 		this.filters = RowFilters.compile(model.preparation().filter(), model.fields(), keys);
 		this.affected = new long[model.preparation().steps().size()];
 		this.positions = model.preparation().steps().stream().map(s -> keys.indexOf(s.key())).toList();
@@ -78,6 +80,11 @@ final class PreparationEngine {
 		var columns = new ArrayList<String>();
 		for (int i=0; i<keys.size(); i++) {
 			var key = keys.get(i);
+			if (i >= calculations.physicalCount()) {
+				var field = model.preparation().calculations().get(i - calculations.physicalCount()).output();
+				columns.add(table.quote(key) + (field.role() == Warehouse.Role.MEASURE ? " DECFLOAT(100000)" : " VARCHAR(4096)"));
+				continue;
+			}
 			String type = Federation.type(md, i+1);
 			for (var step : model.preparation().steps()) {
 				if (key.equals(step.key()) && step.converts()) type = step.op() == Preparation.Op.TO_DATE ? "DATE" : "DECFLOAT(100000)";
@@ -89,7 +96,7 @@ final class PreparationEngine {
 	}
 
 	private void load(Table source, Preparation.Append extra) {
-		String cols = keys.stream().map(k -> extra == null ? k : extra.mapping().getOrDefault(k,k))
+		String cols = keys.subList(0, calculations.physicalCount()).stream().map(k -> extra == null ? k : extra.mapping().getOrDefault(k,k))
 			.map(source::quote).collect(Collectors.joining(","));
 		String query = "SELECT " + cols + " FROM " + source.name() + " WHERE " + ScopedView.scope("") + " LIMIT " + (1_000_001L-input);
 		var insert = "INSERT INTO prepared_rows VALUES (" + String.join(",", java.util.Collections.nCopies(keys.size(),"?")) + ")";
@@ -106,7 +113,7 @@ final class PreparationEngine {
 					if (input%500 == 0) QueryControl.checkpoint();
 					if (extra != null) appended++;
 					Object[] row = new Object[keys.size()];
-					for (int i=0;i<row.length;i++) {
+					for (int i=0;i<calculations.physicalCount();i++) {
 						row[i] = rs.getObject(i+1);
 						charge(row[i]);
 					}
@@ -140,6 +147,7 @@ final class PreparationEngine {
 				different = true;
 			}
 		}
+		calculations.apply(row, this::charge);
 		if (!filters.keep(row)) return false;
 		if (different) changed++;
 		return true;
@@ -177,6 +185,6 @@ final class PreparationEngine {
 		projection.fields().forEach(f -> visible.add(f.key()));
 		String cols = visible.stream().map(table::quote).collect(Collectors.joining(","));
 		var result = new Table(table.jdbc(),"(SELECT "+cols+" FROM "+from+") cleaned",table.engine());
-		return new Completed(result,new Counts(input,appended,changed,filtered,input-filtered-output,output,java.util.Arrays.stream(affected).boxed().toList(), filters.rejected(), filters.hits()));
+		return new Completed(result,new Counts(input,appended,changed,filtered,input-filtered-output,output,java.util.Arrays.stream(affected).boxed().toList(), filters.rejected(), filters.hits(), calculations.zeroDivisors()));
 	}
 }

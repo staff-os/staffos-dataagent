@@ -832,6 +832,7 @@ def verify_intake(call, sql, origin):
 
 
 def verify_preparation(call, sql, origin):
+    from preparation_checks import verify_calculations, verify_projection, verify_formula_editor
     from sidebar import navigate
     def manage(action, expected=200, **args):
         return call("data/manage", dict(action=action, revision=0) | args, "manager", expected)
@@ -901,10 +902,13 @@ def verify_preparation(call, sql, origin):
     assert call("explore",query,"manager")["total"]["value"]==51
     call("data/accelerate",dict(action="savePolicy",revision=0,policy=dict(minutes=0,dateField="stamp",days=1,
          minRows=0,required=[]),**ref),"manager",400)
+    calculated = verify_calculations(call, manage, d, src)
     grant = dict(subject="USER",member=104,enabled=True,regions=["华东"],channels=["线上"],
-                 metrics=["NET","PAID","REFUND"],dimensions=["REGION","CHANNEL"],datasets=[],modelFields={ident+"@1":["pay"],sub["id"]+"@1":["pay"]})
+                 metrics=["NET","PAID","REFUND"],dimensions=["REGION","CHANNEL"],datasets=[],
+                 modelFields={ident+"@1":["pay"],sub["id"]+"@1":["pay"],calculated[0]["id"]+"@1":[calculated[1]]})
     call("data/access",dict(revision=1,policy=grant),"manager")
     try:
+        verify_projection(call, *calculated)
         rows=call("data/preview",ref,"member")["rows"]
         assert all(list(r)==["pay"] for r in rows) and len(rows)==3
         hidden = call("data/preview",filtered_ref,"member")["rows"]
@@ -952,6 +956,7 @@ def verify_preparation(call, sql, origin):
         editor.get_by_role("button",name="清空固定筛选").click()
         expect(editor.get_by_label("处理结果")).to_have_count(0)
         print("固定筛选双组、日期和数值边界、追加去重顺序、隐藏筛选列、物化、清空及撤权通过")
+        verify_formula_editor(page, editor)
         browser.close()
     manage("disableSource",id=src["retail"],revision=1)
     call("data/preview",ref,"manager",403)

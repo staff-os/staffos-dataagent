@@ -12,7 +12,12 @@ export type RuleOp='EQ'|'NE'|'GT'|'GE'|'LT'|'LE'|'BETWEEN'|'IN'|'NOT_IN'|'CONTAI
 export interface RuleTerm {key:string;op:RuleOp;values:string[]}
 export interface RuleGroup {mode:FilterMode;terms:RuleTerm[]}
 export interface RowFilter {mode:FilterMode;groups:RuleGroup[]}
-export interface Preparation {append:AppendSource[];steps:CleanStep[];keys:string[];orderBy?:string;filter?:RowFilter}
+export type CalculationOp = 'ADD'|'SUBTRACT'|'MULTIPLY'|'DIVIDE'|'YEAR'|'QUARTER'|'MONTH'|'CONCAT'|'CASE'
+export interface Calculation {
+  key:string; name:string; op:CalculationOp; left?:string; right?:string; constant?:string
+  condition?:RowFilter; yes?:string; no?:string
+}
+export interface Preparation {calculations?:Calculation[];append:AppendSource[];steps:CleanStep[];keys:string[];orderBy?:string;filter?:RowFilter}
 export interface Definition {
   preparation?:Preparation
   name: string; source: string; view: string; fields: Field[]; grain?: string

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { Definition, Directory, Field } from '../data'
+import { formulaText, references } from './calculate'
 import { key, type Library, type Release } from '../metrics'
 
 const props = defineProps<{
@@ -32,7 +33,33 @@ function locate(field:Field) {
   return { source:props.model.source,view:props.model.view,column:field.key }
 }
 const field = computed(() => props.model.fields.find(f => f.key===selected.value) ?? props.model.fields[0])
-const origin = computed(() => field.value && locate(field.value))
+const formulas = computed(()=>props.model.preparation?.calculations??[])
+// 按声明顺序逆向找原始字段，正向找会被它影响的计算列。
+const lineage = computed(() => {
+  const wanted = new Set(field.value ? [field.value.key] : [])
+  const rules = [...formulas.value].reverse().filter(c=>{
+    if (!wanted.has(c.key)) return false
+    wanted.delete(c.key)
+    references(c).forEach(k=>wanted.add(k))
+    return true
+  }).reverse()
+  const sources = props.model.fields.filter(f=>wanted.has(f.key)).flatMap(f=>[
+    {...locate(f),field:f,append:false},
+    ...(props.model.preparation?.append??[]).map(a=>({
+      source:a.source, view:a.view, column:a.mapping[f.key]??f.key, field:f, append:true,
+    })),
+  ])
+  const affected = new Map<string,string[]>()
+  if (field.value) affected.set(field.value.key,[])
+  for (const c of formulas.value) {
+    const input=references(c).find(k=>affected.has(k))
+    if (input) affected.set(c.key,[...affected.get(input)!,c.name])
+  }
+  const p=props.model.preparation
+  const changesRows=p && [...affected.keys()].some(k => p.keys.includes(k) || p.orderBy===k ||
+    p.filter?.groups.some(g=>g.terms.some(t=>t.key===k)) || p.steps.some(s=>s.key===k&&s.op==='REQUIRE'))
+  return {rules,sources,affected,changesRows}
+})
 const paths = computed(() => {
   if (!props.library || !field.value) return []
   const releases = new Map([...props.library.history,...props.library.current].map(r=>[key(r),r]))
@@ -42,8 +69,10 @@ const paths = computed(() => {
     const spec = r.spec
     if (spec.dataset !== props.id || spec.version !== props.version) return
     const line = [spec.name + ' v' + r.version,...path]
-    if (spec.field===field.value.key || spec.filter===field.value.key)
-      found.push((spec.filter===field.value.key ? '筛选 · ' : '') + line.join(' → '))
+    for (const k of [spec.field,spec.filter]) {
+      const via=k && lineage.value.affected.get(k)
+      if (via && found.length<50) found.push((spec.filter===k?'筛选 · ':'')+[...via,...line].join(' → '))
+    }
     const next = new Set(seen).add(key(r))
     if (spec.left) visit(releases.get(spec.left),line,next)
     if (spec.right) visit(releases.get(spec.right),line,next)
@@ -93,17 +122,21 @@ function connect(key:string) {
       </div>
     </div>
     <p v-if="editor && edges.length">把主表字段拖到第一张维表的匹配字段，或依次点选两侧字段。{{ left ? '已选主表字段 '+left : '' }}</p>
-    <template v-if="field && origin">
+    <template v-if="field">
       <label>追踪输出字段
         <select :value="field.key" @change="selected=($event.target as HTMLSelectElement).value">
           <option v-for="f in model.fields" :key="f.key" :value="f.key">{{ f.name }} · {{ f.key }}</option>
         </select>
       </label>
-      <p class="trace">{{ sourceName(origin.source) }} / {{ origin.view }}.<b>{{ origin.column }}</b> → {{ field.name }} · {{ field.type }}</p>
+      <p v-for="(origin,i) in lineage.sources" :key="i" class="trace">
+        {{origin.append?'追加 · ':''}}{{ sourceName(origin.source) }} / {{ origin.view }}.<b>{{ origin.column }}</b> → {{ origin.field.name }} · {{ origin.field.type }}
+      </p>
+      <p v-for="c in lineage.rules" :key="c.key" class="trace"><b>{{c.name}}</b> = {{formulaText(c,model.fields)}}</p>
+      <small v-if="lineage.changesRows">此字段参与行筛选或去重，变更可能影响本版本全部指标。</small>
       <template v-if="library">
         <p v-for="p in paths" :key="p" class="trace">{{ field.name }} → {{ p }}</p>
-        <small v-if="!paths.length">当前可见的指标中，没有找到使用该字段的计算或筛选。</small>
-        <small v-else>按可见版本追踪计算和筛选，最多展示 50 条路径。</small>
+        <small v-if="!paths.length&&!lineage.changesRows">当前可见的指标中，没有找到使用该字段的计算或筛选。</small>
+        <small v-else-if="paths.length">按可见版本追踪计算和筛选，最多展示 50 条路径。</small>
       </template>
     </template>
   </section>
@@ -128,6 +161,6 @@ small,header span { color:#526b78 }
 .keys button[aria-pressed=true] { background:#dceee9; color:#045745 }
 .fact button { cursor:grab }
 select { max-width:100%; width:auto; padding:5px }
-.trace { padding-left:10px; border-left:2px solid #68ad9c; margin:7px 0 }
+.trace { overflow-wrap:anywhere; padding-left:10px; border-left:2px solid #68ad9c; margin:7px 0 }
 @media(max-width:680px){ .topology,.branch { grid-template-columns:100%; gap:8px } }
 </style>

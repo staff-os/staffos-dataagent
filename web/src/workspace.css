@@ -13,6 +13,17 @@
 .center [type=checkbox] { accent-color:#305f46; margin-right:8px; }
 .shade { position:fixed; inset:0; z-index:10; background:#13261e45; display:flex; justify-content:flex-end; }
 .editor { width:min(100%,660px); max-height:100%; overflow:auto; background:white; padding:28px; box-shadow:0 0 30px #0b221a16; }
+.editor.model-editor { width:min(100%, 940px); scroll-padding-top:70px; }
+.model-editor .model-nav { display:flex; position:sticky; top:-28px; z-index:2; align-items:center; gap:8px; padding:12px 0; margin:0 0 16px; border-block:1px solid var(--border); background:inherit; overflow:auto; }
+.model-editor .model-nav button { white-space:nowrap; border:0; background:transparent; color:var(--accent); font-weight:600; }
+.model-editor .model-nav button:hover { background:var(--wash); }
+.model-editor fieldset { grid-template-columns:minmax(0,1fr); }
+.model-editor fieldset > * { min-width:0; }
+.model-editor select { min-width:0; max-width:100%; }
+.model-editor .model-columns + .table { max-height:380px; }
+.model-editor .model-columns + .table th { position:sticky; top:0; background:var(--wash); }
+.model-editor .actions { flex-wrap:wrap; }
+@media (max-width:900px) { .model-editor .model-nav { top:-18px; } }
 .editor .line { margin-bottom:20px; }
 .editor fieldset { display:grid; gap:18px; padding:0; border:0; margin:0; min-width:0; }
 .editor fieldset > label { display:grid; grid-template-columns:118px 1fr; align-items:center; gap:8px; font-size:14px; }

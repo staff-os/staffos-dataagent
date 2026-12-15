@@ -96,7 +96,7 @@ final class RowFilters {
 		};
 	}
 
-	private static Object constant(String family, String value) {
+	static Object constant(String family, String value) {
 		if (value == null || value.isEmpty() || value.length() > 128 || value.chars().anyMatch(Character::isISOControl))
 			throw SalesPlan.invalid();
 		if (family.equals("number") && !DECIMAL.matcher(value).matches() || family.equals("date") && !DATE.matcher(value).matches())
@@ -106,7 +106,7 @@ final class RowFilters {
 		return typed;
 	}
 
-	private static Object typed(String family, Object value) {
+	static Object typed(String family, Object value) {
 		try {
 			return switch (family) {
 				case "text" -> value.toString();

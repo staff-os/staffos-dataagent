@@ -4,7 +4,7 @@ import type { Field, RowFilter, RuleTerm } from '../data'
 import { family } from './catalog'
 import { describe, names, options } from './filter'
 
-const props = defineProps<{fields:Field[], hits?:number[]}>()
+const props = defineProps<{fields:Field[], hits?:number[], classification?:boolean}>()
 const rule = defineModel<RowFilter>()
 const columns = computed(() => props.fields.filter(f => !['tenant_id','region','channel','batch_id'].includes(f.key)))
 function type(term:RuleTerm) {
@@ -38,13 +38,13 @@ function hint(t:RuleTerm) {
 }
 </script>
 <template>
-  <div class="fixed-filter" aria-label="固定筛选">
-    <p>在已授权的清洗结果中保留匹配行，之后再去重。发布后所有使用者都应用同一组条件。</p>
+  <div class="fixed-filter" :aria-label="classification?'分组条件':'固定筛选'">
+    <p v-if="!classification">在已授权的计算结果中保留匹配行，之后再去重。发布后所有使用者都应用同一组条件。</p>
     <div v-if="rule" class="logic">
       <label v-if="rule.groups.length>1">组之间
         <select v-model="rule.mode" aria-label="筛选组之间"><option value="ALL">全部满足</option><option value="ANY">满足任一组</option></select>
       </label>
-      <button type="button" @click="rule=undefined">清空固定筛选</button>
+      <button type="button" @click="rule=undefined">{{ classification?'清空分组条件':'清空固定筛选' }}</button>
     </div>
     <section v-for="(group,g) in rule?.groups" :key="g" class="rule-group" :aria-label="'筛选组 '+(g+1)">
       <div class="logic">
@@ -73,9 +73,10 @@ function hint(t:RuleTerm) {
       </div>
       <button type="button" @click="group.terms.push(blank())" :disabled="group.terms.length>=6 || !columns.length">添加条件</button>
     </section>
-    <button type="button" :disabled="!columns.length || (rule?.groups.length ?? 0)>=4" @click="addGroup">{{ rule ? '添加筛选组' : '添加固定筛选' }}</button>
+    <button type="button" :disabled="!columns.length || (rule?.groups.length ?? 0)>=4" @click="addGroup">{{ rule ? '添加筛选组' : classification?'添加分组条件':'添加固定筛选' }}</button>
     <p v-if="rule" class="summary">{{describe(rule, fields)}}</p>
-    <p v-if="rule">每组最多 6 个条件，共 4 组。各组命中行可重叠。不等于和排除列表也会剔除空值，保留空值请加「或 为空值」。</p>
+    <p v-if="rule && classification">未命中的记录归入「否则」组。空值需要用「为空值」单独判断。</p>
+    <p v-else-if="rule">每组最多 6 个条件，共 4 组。各组命中行可重叠。不等于和排除列表也会剔除空值，保留空值请加「或 为空值」。</p>
   </div>
 </template>
 <style scoped>

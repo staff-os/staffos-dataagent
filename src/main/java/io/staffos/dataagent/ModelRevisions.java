@@ -79,7 +79,7 @@ class ModelRevisions {
 		if (!Objects.equals(before.grain(),next.grain())) changes.add("业务粒度变更");
 		if (!before.source().equals(next.source()) || !before.view().equals(next.view())) changes.add("更换来源 · "+before.view()+" → "+next.view());
 		if (!Objects.equals(before.join(),next.join()) || !before.relatedFields().equals(next.relatedFields())) changes.add("关联表、条件或输出映射变更");
-		if (!Objects.equals(before.preparation(),next.preparation())) changes.add("追加、清洗、筛选或去重规则变更");
+		if (!Objects.equals(before.preparation(),next.preparation())) changes.add("数据准备规则变更");
 		if (!before.fields().stream().map(Field::key).toList().equals(next.fields().stream().map(Field::key).toList()))
 			changes.add("输出列或顺序变更");
 		var ref=asset.id()+"@"+asset.body().version();
@@ -102,19 +102,32 @@ class ModelRevisions {
 		before.fields().forEach(f->keys.add(f.key()));
 		next.fields().forEach(f->keys.add(f.key()));
 		var list=new ArrayList<Column>();
+		var actual = Calculations.formulas(before).stream().collect(Collectors.toMap(Calculations.Formula::key, Function.identity()));
+		var changed = new HashSet<String>();
+		for (var formula : Calculations.formulas(next)) {
+			if (!formula.equals(actual.remove(formula.key())) || formula.inputs().stream().anyMatch(changed::contains))
+				changed.add(formula.key());
+		}
+		changed.addAll(actual.keySet());
+		var lineage = Calculations.lineage(before);
 		for (var key : keys) {
 			var a=old.get(key);
 			var b=fresh.get(key);
 			var diff = a==null ? "新增" : b==null ? "移除" :
 				!a.type().equals(b.type()) || a.role()!=b.role() ? "类型或角色变化" :
-				!a.equals(b) ? "定义变化" : "相同";
+				changed.contains(key) ? "计算规则变化" : !a.equals(b) ? "定义变化" : "相同";
+			var affected = new HashSet<>(Set.of(key));
+			lineage.forEach((target, inputs) -> {
+				if (inputs.contains(key)) affected.add(target);
+			});
+			boolean all = before.preparation()!=null && affected.stream().anyMatch(before.preparation()::changesRows);
 			Set<String> used=new HashSet<>();
 			boolean more;
 			do {
 				more=false;
 				for (var r:reports) {
 					var s=r.spec();
-					if (key.equals(s.field()) || key.equals(s.filter()) || used.contains(s.left()) || used.contains(s.right()))
+					if (all || affected.contains(s.field()) || affected.contains(s.filter()) || used.contains(s.left()) || used.contains(s.right()))
 						more |= used.add(r.key());
 				}
 			} while (more);

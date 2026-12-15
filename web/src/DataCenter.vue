@@ -6,9 +6,10 @@ import ServiceDesk from './catalog/ServiceDesk.vue'
 import SourceBrowser from './catalog/SourceBrowser.vue'
 import FileIntake from './catalog/FileIntake.vue'
 import SourceIntake from './catalog/SourceIntake.vue'
-import { filterError, describe as describeFilter } from './catalog/filter'
+import { formulaText } from './catalog/calculate'
+import { describe as describeFilter } from './catalog/filter'
 import PrepareEditor from './catalog/PrepareEditor.vue'
-import {blankPlan, inputFields, modelWithPlan, stepLabel} from './catalog/prepare'
+import {blankPlan, inputFields, modelWithPlan, stepLabel, preparationError} from './catalog/prepare'
 import CredentialRotation from './catalog/CredentialRotation.vue'
 import SourceMonitor from './catalog/SourceMonitor.vue'
 import ConnectionHealth from './catalog/ConnectionHealth.vue'
@@ -208,8 +209,16 @@ const rawDraft = computed<Definition>(() => ({
     : undefined,
 }))
 const draft=computed(()=>modelWithPlan(rawDraft.value,plan.value))
-const validDraft = computed(() => !!view.value && !!name.value.trim() && selected.value.length > 0 && selected.value.length <= 64
-  && !filterError(plan.value.filter,draft.value.fields)
+const editingModel=computed(()=>!sources.value && !access.value && !preview.value && !reviewing.value)
+const drawer=ref<HTMLFormElement>()
+function goTo(target:'base'|'columns'|'prepare'|'review') {
+  const section=drawer.value?.querySelector<HTMLElement>('.model-'+target)
+  if (section instanceof HTMLDetailsElement) section.open=true
+  section?.scrollIntoView({block:'start'})
+  section?.focus({preventScroll:true})
+}
+const validDraft = computed(() => !!view.value && !!name.value.trim() && selected.value.length > 0 && draft.value.fields.length <= 64
+  && !preparationError(rawDraft.value,draft.value)
   && (!relation.value.view || rightKeys.value.some((f) => relatedFields.value[f.key] === relation.value.rightKey)))
 watch(draft, () => { joinPreview.value = undefined }, { deep: true })
 const changes = computed(() => fieldChanges(editing.value?.body.published, draft.value))
@@ -755,11 +764,17 @@ perform(refresh).then(() => {
       @revoked="revoked"
     />
     <div v-if="panel && directory" class="shade" @click.self="!busy && close()" @keydown.esc="!busy && close()">
-      <form class="editor" role="dialog" aria-modal="true" :aria-label="panel" @submit.prevent>
+      <form ref="drawer" class="editor" :class="{'model-editor':editingModel}" role="dialog" aria-modal="true" :aria-label="panel" @submit.prevent>
         <div class="line">
           <h2>{{ panel }}</h2>
           <button type="button" :disabled="busy" @click="close()">关闭</button>
         </div>
+        <nav v-if="editingModel" aria-label="模型编辑步骤" class="model-nav">
+          <button type="button" @click="goTo('base')">来源与关联</button>
+          <button type="button" @click="goTo('columns')">业务字段 · {{selected.length}}</button>
+          <button v-if="source && source!=='ledger' && view" type="button" @click="goTo('prepare')">数据准备</button>
+          <button type="button" @click="goTo('review')">核对与提交</button>
+        </nav>
         <p v-if="error" role="alert">{{ error }}</p>
         <p v-if="status" role="status">{{ status }}</p>
         <div v-if="preview" class="table">
@@ -840,6 +855,7 @@ perform(refresh).then(() => {
               <b>数据准备</b>
               <p v-for="a in reviewing.body.draft.preparation.append" :key="a.source+a.view">追加 {{link(a.source)?.name}} / {{a.view}} · {{Object.entries(a.mapping).map(([key,v])=>v+' → '+key).join('、')}}</p>
               <p v-for="(s,i) in reviewing.body.draft.preparation.steps" :key="i">{{i+1}}. {{stepLabel(s)}}</p>
+              <p v-for="calc in reviewing.body.draft.preparation.calculations" :key="calc.key">逐行计算 · {{calc.name}} = {{formulaText(calc,reviewing.body.draft.fields)}}</p>
               <p v-if="reviewing.body.draft.preparation.filter">固定筛选 · {{describeFilter(reviewing.body.draft.preparation.filter, reviewing.body.draft.fields)}}</p>
               <p v-if="reviewing.body.draft.preparation.keys.length">按 {{reviewing.body.draft.preparation.keys.join('、')}} 去重 · 优先 {{reviewing.body.draft.preparation.orderBy || '固定排序'}}</p>
             </section>
@@ -881,7 +897,7 @@ perform(refresh).then(() => {
           </template>
         </fieldset>
         <fieldset v-else :disabled="busy">
-          <label v-if="!access">名称<input v-model="name" maxlength="64" :disabled="id === 'ledger'" /></label>
+          <label v-if="!access" class="model-base" tabindex="-1">名称<input v-model="name" maxlength="64" :disabled="id === 'ledger'" /></label>
           <template v-if="sources">
             <label v-if="!id">来源类型
               <select v-model="engine" aria-label="来源类型" @change="changeEngine">
@@ -1034,7 +1050,7 @@ perform(refresh).then(() => {
               :editor="{main:mainFields,related:fields.filter(f=>Object.hasOwn(relatedFields,f.key)),mapping:relatedFields}"
               @pair="applyKeys" @mode="setJoinKind"/>
             <Relations v-if="relation.source && relation.view" :directory="directory" :draft="draft" :can-preview="directory.canPreview" :main="mainFields" @apply="applyKeys" @add="addArm" @remove="removeArm"/>
-            <div class="checks">
+            <div class="checks model-columns" tabindex="-1">
               <input v-model="schemaFilter" type="search" placeholder="搜索业务名称或物理字段" /><span
                 >选用 {{ selected.length }} / {{ fields.length }} 个字段</span
               >
@@ -1069,9 +1085,10 @@ perform(refresh).then(() => {
                 </tbody>
               </table>
             </div>
-            <PrepareEditor v-if="source && source!=='ledger' && view" v-model="plan" :raw="rawDraft" :draft="draft" :directory="directory" :valid="validDraft" @revoked="revoked" />
-            <div class="review">
+            <PrepareEditor class="model-prepare" tabindex="-1" v-if="source && source!=='ledger' && view" v-model="plan" :raw="rawDraft" :draft="draft" :directory="directory" :valid="validDraft" @revoked="revoked" />
+            <div class="review model-review" tabindex="-1">
               <b>发布前核对 · {{ changes.length }} 项变化</b>
+              <p v-if="preparationError(rawDraft,draft)" role="alert">{{preparationError(rawDraft,draft)}}</p>
               <ul>
                 <li v-for="(change, i) in changes" :key="i">{{ change }}</li>
               </ul>
@@ -1087,7 +1104,7 @@ perform(refresh).then(() => {
               <button class="primary" :disabled="!validDraft || !grain.trim()" @click="save('submit')">提交复核</button>
             </div>
             <section v-if="joinPreview" aria-label="关联预览">
-              <p v-if="draft.preparation">这是清洗、追加和去重前的关联结果，请用「预览处理结果」核对最终输出。</p>
+              <p v-if="draft.preparation">这是数据准备前的关联结果，请用「预览处理结果」核对最终输出。</p>
               <p>主视图 {{ joinPreview.summary.mainRows }} 行 · 关联结果 {{ joinPreview.summary.resultRows }} 行 ·
                 未匹配 {{ joinPreview.summary.unmatchedRows }} 行（其中空关联键 {{ joinPreview.summary.emptyKeys }} 行）</p>
                 <p v-if="joinPreview.summary.mainRows">匹配率 {{ ((1 - joinPreview.summary.unmatchedRows / joinPreview.summary.mainRows) * 100).toFixed(1) }}% · {{ relation.kind === 'LEFT' ? '未匹配的关联列显示为空' : '未匹配记录将从结果中移除' }}</p>

@@ -121,17 +121,21 @@ class SourceInventory {
 				}
 			}
 		}
+		var lineage = Calculations.lineage(d);
 		for (var f : d.fields()) {
-			var origin = aliases.getOrDefault(f.key(), new Origin(d.source(), d.view(), f.key()));
 			var spec = d.preparation();
 			boolean global = spec != null && spec.changesRows(f.key());
 			var affected = global ? all : List.copyOf(metrics.getOrDefault(f.key(), Set.of()));
 			var label = f.name() + (global ? " · 筛选或去重" : "");
-			index.computeIfAbsent(origin, k -> new ArrayList<>()).add(new Usage(d.name(), version, label, affected));
-			if (spec != null) for (var a : spec.append()) {
-				var physical = a.mapping().getOrDefault(f.key(), f.key());
-				index.computeIfAbsent(new Origin(a.source(),a.view(),physical), k -> new ArrayList<>())
-					.add(new Usage(d.name(), version, "追加 · " + label, affected));
+			if (lineage.containsKey(f.key())) label = "计算 · " + label;
+			for (var key : lineage.getOrDefault(f.key(), Set.of(f.key()))) {
+				var origin = aliases.getOrDefault(key, new Origin(d.source(), d.view(), key));
+				index.computeIfAbsent(origin, k -> new ArrayList<>()).add(new Usage(d.name(), version, label, affected));
+				if (spec != null) for (var a : spec.append()) {
+					var physical = a.mapping().getOrDefault(key, key);
+					index.computeIfAbsent(new Origin(a.source(), a.view(), physical), k -> new ArrayList<>())
+						.add(new Usage(d.name(), version, "追加 · " + label, affected));
+				}
 			}
 		}
 	}

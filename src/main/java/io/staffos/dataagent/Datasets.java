@@ -563,7 +563,7 @@ class Datasets {
 	static void checkDefinition(Definition d) {
 		if (d == null || !label(d.source()) || !label(d.name()) || d.view() == null || d.fields() == null || d.fields().isEmpty()
 			|| d.fields().size() > 64 || d.grain() != null && !label(d.grain())
-			|| d.fields().stream().anyMatch(f -> f == null || f.key() == null)) throw SalesPlan.invalid();
+			|| d.fields().stream().anyMatch(f -> f == null || !Warehouse.identifier(f.key()) || f.type() == null || f.role() == null || !label(f.name()))) throw SalesPlan.invalid();
 		var keys = d.fields().stream().map(Field::key).collect(Collectors.toSet());
 		if (keys.size() != d.fields().size() || !keys.containsAll(d.relatedFields().keySet())
 			|| d.join() == null && !d.relatedFields().isEmpty()
@@ -992,9 +992,7 @@ class Datasets {
 			Map<String, Object> row = new LinkedHashMap<>();
 			int pos = 1;
 			for (Field f : view.fields()) {
-				String value = rs.getString(pos++);
-				if (value != null && f.type().equalsIgnoreCase("DECIMAL") && value.matches("-?[0-9.]+[Ee][+-]?[0-9]{1,3}"))
-					value = new java.math.BigDecimal(value).toPlainString();
+				String value = ScopedView.display(f, rs.getString(pos++));
 				row.put(f.key(), value != null && value.length() > 200 ? value.substring(0, 200) : value);
 			}
 			return row;

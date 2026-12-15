@@ -26,6 +26,13 @@ record ScopedView(Table table, List<Field> fields, String statement, Map<String,
 		return Map.of("tenant", actor.tenant(), "regions", actor.scope().regions(), "channels", actor.scope().channels());
 	}
 
+	// 临时库可能把整数和金额返回为科学计数法。文本编号保留原样。
+	static String display(Field field, String value) {
+		if (value == null || value.length() > 200 || !Federation.family(field.type()).equals("number")
+				|| !value.matches("[+-]?[0-9]+(?:[.][0-9]+)?[Ee][+-]?[0-9]{1,3}")) return value;
+		return new java.math.BigDecimal(value).toPlainString();
+	}
+
 	Profile profile(int version) {
 		List<String> aggregates = new ArrayList<>();
 		aggregates.add("COUNT(*)");
@@ -44,7 +51,7 @@ record ScopedView(Table table, List<Field> fields, String statement, Map<String,
 			List<Stats> columns = new ArrayList<>();
 			int at = 2;
 			for (var f : fields) {
-				columns.add(new Stats(f, rows - rs.getLong(at++), rs.getLong(at++), rs.getString(at++), rs.getString(at++)));
+				columns.add(new Stats(f, rows - rs.getLong(at++), rs.getLong(at++), display(f, rs.getString(at++)), display(f, rs.getString(at++))));
 			}
 			return new Profile(version, rows, SAMPLE_LIMIT, columns, java.time.Instant.now());
 		});
