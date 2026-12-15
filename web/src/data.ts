@@ -1,8 +1,9 @@
 export interface Asset<T> { id: string; revision: number; owner: number; body: T }
 export interface Field { key: string; name: string; role: string; type: string; description?: string }
 export interface Source { name: string; binding: string; purpose?: string; disabled?: boolean }
-export interface Arm { source:string; view:string; leftKey:string; rightKey:string; kind:'LEFT'|'INNER'; outputs:Record<string,string> }
-export interface Relation { extra?:Arm[]; source?: string; view: string; leftKey: string; rightKey: string; kind: 'LEFT' | 'INNER' }
+export interface Pair { leftKey:string; rightKey:string }
+export interface Arm { parent?:number; more?:Pair[]; source:string; view:string; leftKey:string; rightKey:string; kind:'LEFT'|'INNER'; outputs:Record<string,string> }
+export interface Relation { more?:Pair[]; extra?:Arm[]; source?: string; view: string; leftKey: string; rightKey: string; kind: 'LEFT' | 'INNER' }
 export interface Definition {
   name: string; source: string; view: string; fields: Field[]; grain?: string
   join?: Relation

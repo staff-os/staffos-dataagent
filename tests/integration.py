@@ -384,6 +384,23 @@ def verify_file_connection(call, sql):
     date_col = next(f for f in manage("inspect", id=orders["id"], view="many_orders_v") if f["key"]=="sold_on")
     star = dict(d,view="many_orders_v",name="大批订单",join=dict(d["join"],extra=[link]),
                 fields=d["fields"]+[date_col,dict(extra["fields"][1],key="dim_brand",name="厂商")])
+    brands = model("分类,厂商名称\n设备,甲厂\n配件,乙厂")
+    child = dict(brands["join"],parent=1,leftKey="col_2",rightKey="col_1",outputs={"dim_maker":"col_2"})
+    chain = dict(d,name="多级分类",join=dict(d["join"],extra=[child]),
+                 fields=[d["fields"][0],dict(brands["fields"][1],key="dim_maker",name="厂商名称")],relatedFields={})
+    chained = manage("previewJoin",dataset=chain)
+    assert {r["dim_maker"] for r in chained["preview"]["rows"]}=={"甲厂","乙厂",None}
+    assert manage("previewJoin",dataset=dict(chain,join=dict(chain["join"],extra=[dict(child,kind="INNER")])))["summary"]["resultRows"]==2
+    manage("previewJoin",400,dataset=dict(chain,join=dict(chain["join"],extra=[dict(child,parent=2)])))
+    manage("previewJoin",400,dataset=dict(chain,join=dict(chain["join"],extra=[dict(child,leftKey="tenant_id")])))
+    published = manage("submit",dataset=chain)
+    call("data/publish",dict(action="approve",id=published["id"],revision=1),"reviewer")
+    assert call("data/accelerate",dict(action="refresh",id=published["id"],version=1),"manager")["rows"]==3
+    combo = model("编号,分类,业务渠道\n10,设备,线上\n10,另一渠道,线下\n20,配件,线下")
+    manage("previewJoin",422,dataset=combo)
+    combo["join"]["more"]=[dict(leftKey="channel",rightKey="col_3")]
+    assert {r["related_label"] for r in manage("previewJoin",dataset=combo)["preview"]["rows"]}=={"设备","配件",None}
+    print("跨源组合条件、维表级联、隐藏中间列、环路阻断与物化通过")
     before = time.monotonic()
     sample = manage("previewJoin",dataset=star)
     assert sample["summary"]["resultRows"] == ORDER_ROWS and len(sample["preview"]["rows"])==20
@@ -536,6 +553,23 @@ def verify_join_models(call, sql):
         assert {r["labels"][0]: r["value"] for r in result["rows"]} == (
             {"设备": 10000, "配件": 20000, None: 3000} if kind == "LEFT" else {"设备": 10000, "配件": 20000})
         checked.append((selected, query))
+    multi = dict(definition, name="分渠道商品编号", join=dict(relation,more=[dict(leftKey="channel",rightKey="channel")]))
+    sql("INSERT INTO join_products VALUES (1,'华东','线下',10,'异渠道');")
+    try:
+        manage("previewJoin",422,dataset=definition)
+        result = manage("previewJoin",dataset=multi)
+        assert {r["related_category"] for r in result["preview"]["rows"]} == {"设备","配件",None}
+        assert result["summary"]["resultRows"]==3
+        pair = manage("submit",dataset=multi)
+        call("data/publish",dict(action="approve",id=pair["id"],revision=1),"reviewer")
+        assert len(call("data/preview",dict(id=pair["id"],version=1),"manager")["rows"])==3
+        manage("previewJoin",400,dataset=dict(multi,join=dict(relation,more=[dict(leftKey="channel",rightKey="tenant_id")])))
+        manage("previewJoin",400,dataset=dict(multi,join=dict(relation,more=[dict(leftKey="product_id",rightKey="product_id")])))
+        sql("INSERT INTO join_products VALUES (1,'华东','线下',10,'同渠道重复');")
+        manage("previewJoin",422,dataset=multi)
+    finally:
+        sql("DELETE FROM join_products WHERE product_id=10 AND channel='线下';")
+    print("同库按编号与渠道复合关联、版本发布和同组合重复阻断通过")
     awaiting = manage("submit", dataset=dict(definition, name="重复键复核拒绝"))
     sql("INSERT INTO join_products VALUES (1,'华东','线上',10,'重复');")
     manage("previewJoin", 422, dataset=definition)

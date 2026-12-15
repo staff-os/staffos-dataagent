@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import KeyPairs from './KeyPairs.vue'
+import { family } from './catalog'
 import { api } from '../sales'
 import type { Definition, Field, Arm, Directory } from '../data'
 const props = defineProps<{ draft: Definition; directory: Directory; main: Field[]; canPreview: boolean }>()
@@ -30,7 +32,39 @@ const matches = ref<Match[]>([]),
   error = ref('')
 const peers = computed(() => props.draft.join?.extra ?? [])
 const active = ref(false)
+const parent = ref(0)
+const parentFields = ref<Field[]>([])
+const originFields=computed(()=>parent.value===0?props.main:parentFields.value)
+const more=ref<NonNullable<Arm['more']>>([])
+const origins=computed(()=>[props.draft.join,...peers.value])
+const compatible=computed(()=>{
+  const l=originFields.value.find(f=>f.key===left.value)
+  const r=columns.value.find(f=>f.key===right.value)
+  return l && r && family(l.type) && family(l.type)===family(r.type)
+})
+let sequence=0
+async function switchOrigin() {
+  const request=++sequence
+  parentFields.value=[]
+  left.value=right.value=''
+  more.value=[]
+  matches.value=[]
+  error.value=''
+  if (!parent.value) return
+  const origin=origins.value[parent.value-1]
+  if (!origin?.source) return
+  busy.value=true
+  try {
+    const fields=await api<Field[]>('data/manage',{action:'inspect',id:origin.source,view:origin.view,revision:0})
+    if (request===sequence) parentFields.value=fields
+  } catch { error.value='无法读取上游维表，请重新选择。' }
+  finally {busy.value=false}
+}
+watch(()=>props.draft.join?.extra?.length,()=>{parent.value=0;void switchOrigin()})
 function reset() {
+  parent.value=0
+  parentFields.value=[]
+  more.value=[]
   matches.value = []
   error.value = ''
   left.value = ''
@@ -92,6 +126,7 @@ async function discover(additional: boolean) {
 }
 function adopt(m: Match) {
   if (active.value) {
+    more.value=[]
     left.value = m.leftKey
     right.value = m.rightKey
   } else emit('apply', m.leftKey, m.rightKey)
@@ -113,6 +148,8 @@ function add() {
       source: source.value,
       view: view.value,
       kind: kind.value,
+      parent: parent.value || undefined,
+      more: more.value.slice(),
       leftKey: left.value,
       rightKey: right.value,
       outputs: aliases,
@@ -138,11 +175,11 @@ function nextAlias() {
     </div>
     <div v-for="(arm, i) in peers" :key="i" class="line">
       <span
-        >{{ draft.view }}.{{ arm.leftKey }} → {{ sources.find((s) => s.id === arm.source)?.body.name }} /
+        >{{arm.parent?'维表 '+arm.parent:'主表'}}.{{ arm.leftKey }} → 维表 {{i+2}} · {{ sources.find((s) => s.id === arm.source)?.body.name }} /
         {{ arm.view }}.{{ arm.rightKey }} · {{ arm.kind === 'LEFT' ? '左关联' : '内关联' }} ·
         {{ Object.keys(arm.outputs).length }} 列</span
       >
-      <button @click="emit('remove', i)">移除维表</button>
+      <button :disabled="peers.some(a=>a.parent===i+2)" :title="peers.some(a=>a.parent===i+2)?'先移除下游维表':undefined" @click="emit('remove', i)">移除维表</button>
     </div>
     <details v-if="peers.length < 3">
       <summary>添加维表</summary>
@@ -158,17 +195,23 @@ function nextAlias() {
         </select></label
       >
       <template v-if="columns.length">
-        <button v-if="canPreview" @click="discover(true)">发现此表关联</button>
+        <label>上游表<select v-model="parent" aria-label="上游表" @change="switchOrigin">
+          <option :value="0">主表 · {{draft.view}}</option>
+          <option v-for="(edge,i) in origins" :key="i" :value="i+1">维表 {{i+1}} · {{sources.find(s=>s.id===edge?.source)?.body.name}} / {{edge?.view}}</option>
+        </select></label>
+        <button v-if="canPreview && !parent" @click="discover(true)">发现此表关联</button>
         <label
-          >事实表键<select v-model="left">
-            <option v-for="f in main" :key="f.key" :value="f.key">{{ f.name }} · {{ f.type }}</option>
+          >上游键<select v-model="left" @change="right='';more=[]">
+            <option v-for="f in originFields" :key="f.key" :value="f.key">{{ f.name }} · {{ f.type }}</option>
           </select></label
         >
         <label
-          >维表键<select v-model="right">
+          >维表键<select v-model="right" @change="more=[]">
             <option v-for="f in columns" :key="f.key" :value="f.key">{{ f.name }} · {{ f.type }}</option>
           </select></label
         >
+        <p v-if="left&&right&&!compatible" role="alert">关联字段类型不兼容</p>
+        <KeyPairs v-if="compatible" v-model="more" :left="originFields" :right="columns" :first-left="left" :first-right="right" />
         <label
           >保留范围<select v-model="kind">
             <option value="LEFT">全部主表行</option>
@@ -180,7 +223,7 @@ function nextAlias() {
             ><input type="checkbox" v-model="outputs" :value="f.key" />{{ f.name }}</label
           >
         </div>
-        <button :disabled="!left || !right || !outputs.length" @click="add">加入模型</button>
+        <button :disabled="!compatible || !outputs.length" @click="add">加入模型</button>
       </template>
     </details>
     <p v-if="error" role="alert">{{ error }}</p>

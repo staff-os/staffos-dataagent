@@ -76,23 +76,34 @@ final class Federation {
 		var aliases = new java.util.HashSet<String>();
 		for (int i = 0; i < arms.size(); i++) {
 			var arm = arms.get(i);
-			keys.add(arm.leftKey());
-			var columns = new LinkedHashSet<>(List.of(arm.rightKey()));
+			var pairs = arm.pairs();
+			if (arm.origin() == 0) pairs.forEach(pair -> keys.add(pair.leftKey()));
+			var columns = new LinkedHashSet<String>();
+			pairs.forEach(pair -> columns.add(pair.rightKey()));
 			columns.addAll(arm.outputs().values());
+			// 后续维表依赖上一级的物理键。即使未作为输出列，也要在本次受控计算中保留。
+			for (var child : arms) {
+				if (child.origin() == i + 1) child.pairs().forEach(pair -> columns.add(pair.leftKey()));
+			}
 			var name = "dim" + i;
 			var dimension = budget.copy(jdbc, name, source.side(i), columns, params);
-			String right = dimension.quote(arm.rightKey());
+			var right = pairs.stream().map(pair -> dimension.quote(pair.rightKey())).toList();
 			try {
-				jdbc.execute("CREATE UNIQUE INDEX idx_" + name + " ON " + name + "(" + right + ")");
+				jdbc.execute("CREATE UNIQUE INDEX idx_" + name + " ON " + name + "(" + String.join(",",right) + ")");
 			} catch (org.springframework.dao.DuplicateKeyException e) {
 				throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "维表匹配键不唯一");
 			}
-			String left = "m." + dimension.quote(arm.leftKey());
-			String match = name + "." + right;
-			matched.add(match + " IS NOT NULL");
-			missing.add(left + " IS NULL");
-			if (arm.kind() == ModelJoin.Kind.INNER) mandatory.add(match + " IS NOT NULL");
-			links.append(" LEFT JOIN ").append(name).append(" ON ").append(left).append("=").append(match);
+			String origin = arm.origin() == 0 ? "m" : "dim" + (arm.origin() - 1);
+			var clauses = new ArrayList<String>();
+			for (var pair : pairs) {
+				String left = origin + "." + dimension.quote(pair.leftKey());
+				missing.add(left + " IS NULL");
+				clauses.add(left + "=" + name + "." + dimension.quote(pair.rightKey()));
+			}
+			String match = name + "." + right.get(0) + " IS NOT NULL";
+			matched.add(match);
+			if (arm.kind() == ModelJoin.Kind.INNER) mandatory.add(match);
+			links.append(" LEFT JOIN ").append(name).append(" ON ").append(String.join(" AND ",clauses));
 			arm.outputs().forEach((alias, physical) -> {
 				aliases.add(alias);
 				projections.add(name + "." + dimension.quote(physical) + " AS " + dimension.quote(alias));

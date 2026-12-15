@@ -76,7 +76,9 @@ function connect(key:string) {
               <option value="LEFT">左关联</option><option value="INNER">内关联</option>
             </select>
             <b v-else>{{ edge.kind==='LEFT' ? '左关联' : '内关联' }}</b>
+            <small>{{ 'parent' in edge && edge.parent ? '维表 '+edge.parent : '主表' }} → 维表 {{i+1}}</small>
             <span>{{ edge.leftKey || '待选' }} = {{ edge.rightKey || '待选' }}</span>
+            <span v-for="pair in edge.more" :key="pair.leftKey">且 {{pair.leftKey}} = {{pair.rightKey}}</span>
           </div>
           <div class="node">
             <small>维表 {{ i+1 }} · {{ sourceName(edge.source) }}</small><b>{{ edge.view }}</b>
@@ -119,7 +121,7 @@ small,header span { color:#526b78 }
 .fact { border-top:3px solid #14725c }
 .peers { display:grid; gap:10px }
 .branch { display:grid; grid-template-columns:52% 48%; align-items:center }
-.edge { text-align:center; color:#116650 }
+.edge { display:grid; gap:4px; justify-items:center; text-align:center; color:#116650 }
 .edge span { display:block; border-top:1px solid #69a496; margin-top:5px; font-size:12px; padding:3px }
 .keys { margin-top:6px; display:grid; max-height:170px; overflow:auto }
 .keys button { text-align:left; white-space:normal; overflow-wrap:anywhere; padding:5px; border:0; border-radius:3px; font-size:12px }

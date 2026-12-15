@@ -5,6 +5,8 @@ import ServiceDesk from './catalog/ServiceDesk.vue'
 import SourceBrowser from './catalog/SourceBrowser.vue'
 import SourceMonitor from './catalog/SourceMonitor.vue'
 import ConnectionHealth from './catalog/ConnectionHealth.vue'
+import KeyPairs from './catalog/KeyPairs.vue'
+import { family } from './catalog/catalog'
 import ModelMap from './catalog/ModelMap.vue'
 import Relations from './catalog/Relations.vue'
 import type { Arm } from './data'
@@ -133,12 +135,6 @@ function switchPeer(event: Event) {
   relation.value.view = relation.value.source ? relatedViews.value[0] ?? '' : ''
   changeRelated()
 }
-function family(type: string) {
-  const t = type.toUpperCase()
-  if (['VARCHAR','CHARACTER VARYING','TEXT','NVARCHAR','STRING','VARCHAR2'].includes(t)) return 'text'
-  if (['NUMERIC','DECIMAL','INT','INTEGER','INT2','INT4','INT8','BIGINT','TINYINT','SMALLINT'].includes(t)) return 'number'
-  return t === 'DATE' ? 'date' : ''
-}
 function isExtra(key:string){return relation.value.extra?.some(a=>Object.hasOwn(a.outputs,key))}
 const mainFields = computed(() => fields.value.filter((f) => !isExtra(f.key) && !Object.hasOwn(relatedFields.value, f.key)))
 function applyKeys(left:string,right:string) {
@@ -147,6 +143,7 @@ function applyKeys(left:string,right:string) {
   const compatible = a && b && (relation.value.source ? family(a.type) && family(a.type)===family(b.type) : a.type===b.type)
   error.value = compatible ? '' : '两侧字段类型不兼容，请重新选择。'
   if (compatible) {
+    if (relation.value.leftKey!==left || relation.value.rightKey!==right) relation.value.more=[]
     relation.value.leftKey=left
     relation.value.rightKey=right
   }
@@ -161,6 +158,11 @@ function addArm(arm:Arm, added:Field[]){
   selected.value.push(...added.map(f=>f.key))
 }
 function removeArm(i:number){
+  if (relation.value.extra?.some(a=>a.parent===i+2)) {
+    error.value='此表仍有下游关联，请先移除依赖它的维表。'
+    return
+  }
+  for(const edge of relation.value.extra??[]) if(edge.parent && edge.parent>i+2) edge.parent--
   const removed = relation.value.extra?.splice(i,1)[0]
   if(!removed)return
   fields.value=fields.value.filter(f=>!Object.hasOwn(removed.outputs,f.key))
@@ -271,7 +273,7 @@ async function perform(task: () => Promise<void>) {
       code === 409
         ? '记录已被修改或仍有引用，请刷新后重试。'
         : code === 413 ? (sources.value ? '文件超过 2 MB，请缩小文件后再导入。' : '跨源输入过大，请减少选用字段，或在源端缩小视图。')
-        : code === 422 ? '关联视图中的匹配字段有重复值。请先整理为每个键一条记录，再继续。'
+        : code === 422 ? '关联视图中的匹配键组合有重复值。请先整理为每个键一条记录，再继续。'
         : code === 400
           ? '请检查字段名称、类型、授权选项与数据视图。'
           : code === 503
@@ -428,6 +430,7 @@ function changeRelated() {
   fields.value = mainFields.value
   selected.value = selected.value.filter((key) => !Object.hasOwn(relatedFields.value, key)&&!isExtra(key))
   relation.value.extra=[]
+  relation.value.more=[]
   relatedFields.value = {}
   relation.value.leftKey = relation.value.rightKey = ''
   if (relation.value.view) perform(loadRelated)
@@ -839,11 +842,12 @@ perform(refresh).then(() => {
           </p>
           <template v-if="reviewing.body.submittedBy != null && reviewing.body.draft">
             <p>提交人 {{ reviewing.body.submittedBy }} · {{ reviewing.body.draft.view }} · {{ reviewing.body.draft.grain }}</p>
-            <p v-for="(a,i) in reviewing.body.draft.join?.extra" :key="i">{{link(a.source)?.name}} / {{a.view}} · {{a.leftKey}} → {{a.rightKey}} · {{joinLabels[a.kind]}}</p>
+            <p v-for="(a,i) in reviewing.body.draft.join?.extra" :key="i">{{a.parent?'维表 '+a.parent:'主表'}} → 维表 {{i+2}} · {{link(a.source)?.name}} / {{a.view}} · {{a.leftKey}} = {{a.rightKey}} <span v-for="p in a.more" :key="p.leftKey">且 {{p.leftKey}} = {{p.rightKey}} </span>· {{joinLabels[a.kind]}}</p>
             <p v-if="reviewing.body.draft.join">
               {{ joinLabels[reviewing.body.draft.join.kind] }} ·
               {{ reviewing.body.draft.view }}.{{ reviewing.body.draft.join.leftKey }} =
               {{ link(reviewing.body.draft.join.source || reviewing.body.draft.source)?.name }} / {{ reviewing.body.draft.join.view }}.{{ reviewing.body.draft.join.rightKey }}
+              <span v-for="pair in reviewing.body.draft.join.more" :key="pair.leftKey"> 且 {{pair.leftKey}} = {{pair.rightKey}}</span>
             </p>
             <div class="review">
               <b>发布差异</b>
@@ -1015,13 +1019,13 @@ perform(refresh).then(() => {
                   </select>
                 </label>
                 <label>主视图关联字段
-                  <select v-model="relation.leftKey" aria-label="主视图关联字段" @change="relation.rightKey = ''">
+                  <select v-model="relation.leftKey" aria-label="主视图关联字段" @change="relation.rightKey = '';relation.more=[]">
                     <option value="">选择字段</option>
                     <option v-for="field in mainFields" :key="field.key" :value="field.key">{{ field.key }} · {{ field.type }}</option>
                   </select>
                 </label>
                 <label>关联视图匹配字段
-                  <select v-model="relation.rightKey" aria-label="关联视图匹配字段" :disabled="!relation.leftKey">
+                  <select v-model="relation.rightKey" aria-label="关联视图匹配字段" @change="relation.more=[]" :disabled="!relation.leftKey">
                     <option value="">选择相同类型的字段</option>
                     <option v-for="field in rightKeys" :key="field.key" :value="relatedFields[field.key]">
                       {{ relatedFields[field.key] }} · {{ field.type }}
@@ -1030,6 +1034,8 @@ perform(refresh).then(() => {
                 </label>
               </template>
             </template>
+            <KeyPairs v-if="relation.view" v-model="relation.more" :first-left="relation.leftKey" :first-right="relation.rightKey"
+              :left="mainFields" :same="!relation.source" :right="fields.filter(f=>Object.hasOwn(relatedFields,f.key)).map(f=>({...f,key:relatedFields[f.key]}))" />
             <ModelMap v-if="relation.view" :model="draft" :directory="directory"
               :editor="{main:mainFields,related:fields.filter(f=>Object.hasOwn(relatedFields,f.key)),mapping:relatedFields}"
               @pair="applyKeys" @mode="setJoinKind"/>

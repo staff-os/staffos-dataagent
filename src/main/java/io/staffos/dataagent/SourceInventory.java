@@ -108,16 +108,17 @@ class SourceInventory {
 	private static void add(Map<Origin,List<Usage>> index, Definition d, String version, Map<String,Set<String>> metrics, List<String> all) {
 		var aliases = new HashMap<String,Origin>();
 		if (d.join() != null) {
-			var join = d.join();
-			var arms = new ArrayList<ModelJoin.Arm>();
-			arms.add(new ModelJoin.Arm(join.source(), join.view(), join.leftKey(), join.rightKey(), join.kind(), d.relatedFields()));
-			arms.addAll(join.extra());
+			var arms = ModelJoin.arms(d);
 			for (var a : arms) {
 				String src = a.source() == null ? d.source() : a.source();
 				a.outputs().forEach((alias, col) -> aliases.put(alias, new Origin(src, a.view(), col)));
 				var usage = new Usage(d.name(), version, "关联键", all);
-				index.computeIfAbsent(new Origin(d.source(), d.view(), a.leftKey()), k -> new ArrayList<>()).add(usage);
-				index.computeIfAbsent(new Origin(src, a.view(), a.rightKey()), k -> new ArrayList<>()).add(usage);
+				var parent = a.origin() == 0 ? null : arms.get(a.origin() - 1);
+				for (var pair : a.pairs()) {
+					var start = new Origin(parent == null ? d.source() : parent.source(), parent == null ? d.view() : parent.view(), pair.leftKey());
+					index.computeIfAbsent(start, k -> new ArrayList<>()).add(usage);
+					index.computeIfAbsent(new Origin(src, a.view(), pair.rightKey()), k -> new ArrayList<>()).add(usage);
+				}
 			}
 		}
 		for (var f : d.fields()) {
