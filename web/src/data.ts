@@ -4,7 +4,12 @@ export interface Source { name: string; binding: string; purpose?: string; disab
 export interface Pair { leftKey:string; rightKey:string }
 export interface Arm { parent?:number; more?:Pair[]; source:string; view:string; leftKey:string; rightKey:string; kind:'LEFT'|'INNER'; outputs:Record<string,string> }
 export interface Relation { more?:Pair[]; extra?:Arm[]; source?: string; view: string; leftKey: string; rightKey: string; kind: 'LEFT' | 'INNER' }
+export type CleanOp='TRIM'|'LOWER'|'UPPER'|'REPLACE'|'EMPTY_NULL'|'FILL'|'REQUIRE'|'TO_NUMBER'|'TO_DATE'|'ABS'|'ROUND'
+export interface CleanStep {key:string;op:CleanOp; value?:string;replacement?:string;inputType?:string}
+export interface AppendSource {source:string;view:string;mapping:Record<string,string>}
+export interface Preparation {append:AppendSource[];steps:CleanStep[];keys:string[];orderBy?:string}
 export interface Definition {
+  preparation?:Preparation
   name: string; source: string; view: string; fields: Field[]; grain?: string
   join?: Relation
   relatedFields?: Record<string, string>

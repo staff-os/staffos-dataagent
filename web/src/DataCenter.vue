@@ -4,6 +4,8 @@ import ModelPreflight from './catalog/ModelPreflight.vue'
 import ServiceDesk from './catalog/ServiceDesk.vue'
 import SourceBrowser from './catalog/SourceBrowser.vue'
 import SourceIntake from './catalog/SourceIntake.vue'
+import PrepareEditor from './catalog/PrepareEditor.vue'
+import {blankPlan, inputFields, modelWithPlan, stepLabel} from './catalog/prepare'
 import CredentialRotation from './catalog/CredentialRotation.vue'
 import SourceMonitor from './catalog/SourceMonitor.vue'
 import ConnectionHealth from './catalog/ConnectionHealth.vue'
@@ -184,7 +186,7 @@ const results = computed(
           .join(' ')
           .toLowerCase()
           .includes(keyword.value.trim().toLowerCase()) &&
-        (!sourceFilter.value || [d.body.draft,d.body.published].some(x => x && (x.source===sourceFilter.value || x.join?.source===sourceFilter.value || x.join?.extra?.some(a=>a.source===sourceFilter.value)))) &&
+        (!sourceFilter.value || [d.body.draft,d.body.published].some(x => x && (x.source===sourceFilter.value || x.join?.source===sourceFilter.value || x.join?.extra?.some(a=>a.source===sourceFilter.value)||x.preparation?.append.some(a=>a.source===sourceFilter.value)))) &&
         (!state.value || (state.value === 'open' ? !!d.body.version && !d.body.retired : d.body.submittedBy != null || hasChanges(d)))
       )
     }) ?? [],
@@ -195,7 +197,8 @@ const detail = computed(
     results.value.find((d) => d.body.published && !d.body.retired),
 )
 const editing = computed(() => directory.value?.datasets.find((d) => d.id === id.value))
-const draft = computed<Definition>(() => ({
+const plan=ref(blankPlan())
+const rawDraft = computed<Definition>(() => ({
   name: name.value.trim(),
   source: source.value,
   view: view.value,
@@ -206,6 +209,7 @@ const draft = computed<Definition>(() => ({
     ? Object.fromEntries(Object.entries(relatedFields.value).filter(([key]) => selected.value.includes(key)))
     : undefined,
 }))
+const draft=computed(()=>modelWithPlan(rawDraft.value,plan.value))
 const validDraft = computed(() => !!view.value && !!name.value.trim() && selected.value.length > 0 && selected.value.length <= 64
   && (!relation.value.view || rightKeys.value.some((f) => relatedFields.value[f.key] === relation.value.rightKey)))
 watch(draft, () => { joinPreview.value = undefined }, { deep: true })
@@ -215,7 +219,7 @@ const affected = computed(
 )
 const usedBy = (id: string) =>
   directory.value?.datasets
-    .filter((d) => [d.body.published, d.body.draft].some((def) => def?.source === id || def?.join?.source === id || def?.join?.extra?.some(a=>a.source===id)))
+    .filter((d) => [d.body.published, d.body.draft].some((def) => def?.source === id || def?.join?.source === id || def?.join?.extra?.some(a=>a.source===id)||def?.preparation?.append.some(a=>a.source===id)))
     .map((d) => (d.body.draft ?? d.body.published)?.name)
 function checkStatus(item: Asset<Source>) {
   if (item.body.disabled) return 'disabled'
@@ -397,6 +401,8 @@ function changeSource() {
   inspect()
 }
 function inspect(saved?: Definition) {
+  plan.value=saved?.preparation?JSON.parse(JSON.stringify(saved.preparation)):blankPlan()
+  if(saved) saved={...saved,fields:inputFields(saved)}
   fields.value = []
   selected.value = []
   relatedFields.value = {}
@@ -850,6 +856,12 @@ perform(refresh).then(() => {
           </p>
           <template v-if="reviewing.body.submittedBy != null && reviewing.body.draft">
             <p>提交人 {{ reviewing.body.submittedBy }} · {{ reviewing.body.draft.view }} · {{ reviewing.body.draft.grain }}</p>
+            <section v-if="reviewing.body.draft.preparation">
+              <b>数据准备</b>
+              <p v-for="a in reviewing.body.draft.preparation.append" :key="a.source+a.view">追加 {{link(a.source)?.name}} / {{a.view}} · {{Object.entries(a.mapping).map(([key,v])=>v+' → '+key).join('、')}}</p>
+              <p v-for="(s,i) in reviewing.body.draft.preparation.steps" :key="i">{{i+1}}. {{stepLabel(s)}}</p>
+              <p v-if="reviewing.body.draft.preparation.keys.length">按 {{reviewing.body.draft.preparation.keys.join('、')}} 去重 · 优先 {{reviewing.body.draft.preparation.orderBy || '固定排序'}}</p>
+            </section>
             <p v-for="(a,i) in reviewing.body.draft.join?.extra" :key="i">{{a.parent?'维表 '+a.parent:'主表'}} → 维表 {{i+2}} · {{link(a.source)?.name}} / {{a.view}} · {{a.leftKey}} = {{a.rightKey}} <span v-for="p in a.more" :key="p.leftKey">且 {{p.leftKey}} = {{p.rightKey}} </span>· {{joinLabels[a.kind]}}</p>
             <p v-if="reviewing.body.draft.join">
               {{ joinLabels[reviewing.body.draft.join.kind] }} ·
@@ -1083,6 +1095,7 @@ perform(refresh).then(() => {
                 </tbody>
               </table>
             </div>
+            <PrepareEditor v-if="source && source!=='ledger' && view" v-model="plan" :raw="rawDraft" :draft="draft" :directory="directory" :valid="validDraft" @revoked="revoked" />
             <div class="review">
               <b>发布前核对 · {{ changes.length }} 项变化</b>
               <ul>
@@ -1100,6 +1113,7 @@ perform(refresh).then(() => {
               <button class="primary" :disabled="!validDraft || !grain.trim()" @click="save('submit')">提交复核</button>
             </div>
             <section v-if="joinPreview" aria-label="关联预览">
+              <p v-if="draft.preparation">这是清洗、追加和去重前的关联结果，请用「预览处理结果」核对最终输出。</p>
               <p>主视图 {{ joinPreview.summary.mainRows }} 行 · 关联结果 {{ joinPreview.summary.resultRows }} 行 ·
                 未匹配 {{ joinPreview.summary.unmatchedRows }} 行（其中空关联键 {{ joinPreview.summary.emptyKeys }} 行）</p>
                 <p v-if="joinPreview.summary.mainRows">匹配率 {{ ((1 - joinPreview.summary.unmatchedRows / joinPreview.summary.mainRows) * 100).toFixed(1) }}% · {{ relation.kind === 'LEFT' ? '未匹配的关联列显示为空' : '未匹配记录将从结果中移除' }}</p>

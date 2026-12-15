@@ -29,7 +29,7 @@ const uses=computed(()=>{
   if (!b) return []
   const ids=new Set(b.all.map(s=>s.id))
   return Object.entries(props.directory.modelDefinitions).filter(([,m])=>ids.has(m.source)||m.join?.source&&ids.has(m.join.source)
-    ||m.join?.extra?.some(a=>ids.has(a.source))).map(([ref,m])=>({
+    ||m.join?.extra?.some(a=>ids.has(a.source))||m.preparation?.append.some(a=>ids.has(a.source))).map(([ref,m])=>({
     ref,model:m,policies:props.directory.policies.filter(p=>p.body.enabled&&(p.body.datasets.includes(ref)||p.body.modelFields?.[ref]))
   }))
 })

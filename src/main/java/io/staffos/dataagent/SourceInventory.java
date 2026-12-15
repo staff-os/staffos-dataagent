@@ -123,8 +123,16 @@ class SourceInventory {
 		}
 		for (var f : d.fields()) {
 			var origin = aliases.getOrDefault(f.key(), new Origin(d.source(), d.view(), f.key()));
-			index.computeIfAbsent(origin, k -> new ArrayList<>()).add(new Usage(d.name(), version, f.name(),
-				List.copyOf(metrics.getOrDefault(f.key(), Set.of()))));
+			var spec = d.preparation();
+			boolean global = spec != null && spec.changesRows(f.key());
+			var affected = global ? all : List.copyOf(metrics.getOrDefault(f.key(), Set.of()));
+			var label = f.name() + (global ? " · 筛选或去重" : "");
+			index.computeIfAbsent(origin, k -> new ArrayList<>()).add(new Usage(d.name(), version, label, affected));
+			if (spec != null) for (var a : spec.append()) {
+				var physical = a.mapping().getOrDefault(f.key(), f.key());
+				index.computeIfAbsent(new Origin(a.source(),a.view(),physical), k -> new ArrayList<>())
+					.add(new Usage(d.name(), version, "追加 · " + label, affected));
+			}
 		}
 	}
 }

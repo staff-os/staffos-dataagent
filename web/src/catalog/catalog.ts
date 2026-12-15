@@ -27,6 +27,7 @@ export interface Profile {
 export function fieldChanges(old: Definition | undefined, next: Definition) {
   const changes: string[] = []
   if (!old) return [`首次发布，共 ${next.fields.length} 个字段`]
+  if (JSON.stringify(old.preparation??null)!==JSON.stringify(next.preparation??null)) changes.push('调整数据准备规则')
   if (old.source !== next.source || old.view !== next.view) changes.push('更换来源视图')
   if (JSON.stringify(old.join?.more ?? []) !== JSON.stringify(next.join?.more ?? []) || old.join?.source !== next.join?.source || JSON.stringify(old.join?.extra) !== JSON.stringify(next.join?.extra) || old.join?.view !== next.join?.view || old.join?.kind !== next.join?.kind
     || old.join?.leftKey !== next.join?.leftKey || old.join?.rightKey !== next.join?.rightKey) changes.push('调整视图关联')

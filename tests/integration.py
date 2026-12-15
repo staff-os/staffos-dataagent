@@ -623,7 +623,7 @@ def verify_intake(call, sql, origin):
             dlg.get_by_label("创建草稿 "+entry["drafts"][0]).check()
         dlg.get_by_role("button", name="预检所选连接").click()
         expect(dlg.get_by_role("button", name="确认接入")).to_be_enabled(timeout=15000)
-        dlg.locator("summary").last.click()
+        dlg.locator("summary").filter(has_text="branch_v").click()
         expect(dlg).to_contain_text("extra")
         page.screenshot(path="target/intake.png",animations="disabled")
         dlg.get_by_role("button", name="确认接入").click()
@@ -636,6 +636,89 @@ def verify_intake(call, sql, origin):
     stock = next(s for s in after["sources"] if s["body"]["binding"] == "stock")
     request(dict(entries=[dict(a, existing=stock["id"], revision=1)]), 409)
     print("多库表批量预检、授权撤销、结构漂移、页面接入、重复提交及草稿隔离通过")
+
+
+def verify_preparation(call, sql, origin):
+    from sidebar import navigate
+    def manage(action, expected=200, **args):
+        return call("data/manage", dict(action=action, revision=0) | args, "manager", expected)
+    src = {a["body"]["binding"]:a["id"] for a in call("data",sid="manager")["sources"]}
+    physical = manage("inspect",id=src["stock"],view="raw_sales_v")
+    steps = [dict(key="code",op="TRIM"),dict(key="code",op="UPPER"),dict(key="code",op="REQUIRE"),
+             dict(key="pay",op="TO_NUMBER",inputType="text"),dict(key="stamp",op="TO_DATE",inputType="text")]
+    fields = [dict(f,role="MEASURE",type="DECIMAL") if f["key"]=="pay" else
+              dict(f,role="TIME",type="DATE") if f["key"]=="stamp" else f for f in physical]
+    extra = dict(source=src["retail"],view="backfill_v",mapping=dict(code="business_key",pay="amount",stamp="d"))
+    prep = dict(append=[extra], steps=steps, keys=["code"], orderBy="stamp")
+    d = dict(name="销售补录去重",source=src["stock"],view="raw_sales_v",fields=fields,grain="一行一渠道内最新订单",preparation=prep)
+    def check(plan, status):
+        manage("previewPreparation",status,dataset=dict(d,preparation=plan))
+    check(dict(prep,keys=["region"]),400)
+    check(dict(prep,steps=steps+[dict(key="channel",op="TRIM")]),400)
+    check(dict(prep,append=[dict(extra,mapping=dict(extra["mapping"],pay="tenant_id"))]),400)
+    check(dict(prep,append=[dict(extra,source="missing")]),403)
+    check(dict(prep,steps=steps+[dict(key="pay",op="TRIM")]),400)
+    sql("INSERT INTO raw_sales VALUES(1,'华东','线上','X','bad','2026-01-01')")
+    try:
+        check(prep,422)
+        manage("submit",422,dataset=d)
+    finally:
+        sql("DELETE FROM raw_sales WHERE code='X'")
+    preview = manage("previewPreparation",dataset=d)
+    counts = preview["counts"]
+    assert (counts["input"],counts["appended"],counts["filtered"],counts["duplicates"],counts["output"]) == (7,2,1,2,4), counts
+    assert counts["affected"] == [3,2,1,6,6], counts
+    assert all("E" not in r["pay"] for r in preview["preview"]["rows"])
+    assert sum(float(r["pay"]) for r in preview["preview"]["rows"]) == 51
+    saved = manage("submit", dataset=d)
+    ident = saved["id"]
+    ref = dict(id=ident,version=1)
+    call("data/publish",dict(action="approve",id=ident,revision=1),"reviewer")
+    assert call("data/profile",ref,"manager")["rows"]==4
+    spec = dict(name="清洗后的销售额", aliases=[], meaning="补录后按业务键去重", unit="分", dataset=ident,version=1,op="SUM",field="pay")
+    metric = call("metrics/edit", dict(action="submit",revision=0,spec=spec),"manager")
+    call("metrics/review",dict(id=metric["id"],revision=1,approve=True,evidence="核对去重后销售额"),"reviewer")
+    query=dict(metric=metric["id"]+"@1",groups=[],filters={})
+    assert call("explore",query,"manager")["total"]["value"]==51
+    assert call("data/accelerate",dict(action="refresh",**ref),"manager")["rows"]==4
+    assert call("explore",query,"manager")["total"]["value"]==51
+    call("data/accelerate",dict(action="savePolicy",revision=0,policy=dict(minutes=0,dateField="stamp",days=1,
+         minRows=0,required=[]),**ref),"manager",400)
+    grant = dict(subject="USER",member=104,enabled=True,regions=["华东"],channels=["线上"],
+                 metrics=["NET","PAID","REFUND"],dimensions=["REGION","CHANNEL"],datasets=[],modelFields={ident+"@1":["pay"]})
+    call("data/access",dict(revision=1,policy=grant),"manager")
+    try:
+        rows=call("data/preview",ref,"member")["rows"]
+        assert all(list(r)==["pay"] for r in rows) and len(rows)==3
+        assert call("explore",query,"member")["total"]["value"]==46
+        assert "business_key" not in json.dumps(call("data",sid="member"))
+    finally:
+        call("data/access",dict(revision=2,policy=dict(grant,enabled=False)),"manager")
+    with sync_playwright() as driver:
+        browser=driver.chromium.launch()
+        page=browser.new_page(viewport={"width":1450,"height":1000})
+        page.context.add_cookies([dict(name="STAFFOS_SID",value="manager",url=origin)])
+        page.goto(origin+"/apps/analytics/")
+        navigate(page,"数据模型")
+        row=page.get_by_role("row").filter(has_text="销售补录去重")
+        row.get_by_role("button",name="编辑",exact=True).click()
+        editor=page.get_by_role("dialog").locator(".prepare")
+        expect(editor).to_contain_text("去首尾空白",timeout=12000)
+        editor.get_by_role("button",name="预览处理结果").click()
+        expect(editor.get_by_label("处理结果")).to_contain_text("输出 4 行",timeout=15000)
+        editor.get_by_label("处理结果").scroll_into_view_if_needed()
+        page.screenshot(path="target/preparation.png",animations="disabled")
+        editor.get_by_label("清洗字段").select_option("pay")
+        editor.get_by_label("清洗操作").select_option("ROUND")
+        editor.get_by_role("button",name="添加步骤").click()
+        expect(editor.get_by_label("处理结果")).to_have_count(0)
+        editor.get_by_role("button",name="预览处理结果").click()
+        expect(editor.get_by_label("处理结果")).to_contain_text("去重移除 2 行")
+        browser.close()
+    manage("disableSource",id=src["retail"],revision=1)
+    call("data/preview",ref,"manager",403)
+    manage("enableSource",id=src["retail"],revision=2)
+    print("追加、类型转换、同渠道最新去重、隐藏业务键投影、指标/快照及页面复验通过")
 
 
 def verify_direct_connection(call, password, sql, origin):
@@ -1249,7 +1332,7 @@ def integration(directory, benchmark=None, rollup=False, offline=False):
                     username="reader",
                     password=password,
                 ),
-                *[dict(tenant=1,key=k,engine="POSTGRESQL",schema=s,views=[v],url="jdbc:postgresql://warehouse:5432/postgres",username="reader",password=password)
+                *[dict(tenant=1,key=k,engine="POSTGRESQL",schema=s,views=[v,"raw_sales_v" if k=="stock" else "backfill_v"],url="jdbc:postgresql://warehouse:5432/postgres",username="reader",password=password)
                   for k,s,v in [("stock","public","join_products_v"),("retail","storefront","branch_v")]],
             ]
         ),
@@ -1428,6 +1511,15 @@ DATAAGENT_DIRECT_TARGETS=POSTGRESQL@warehouse:5432/postgres
             (1,'华北','线上',3000,99), (2,'华东','线上',99999,10)) AS rows(tenant_id,region,channel,cents,product_id);
         CREATE SCHEMA storefront;
         CREATE VIEW storefront.branch_v AS SELECT * FROM join_sample_v;
+        CREATE TABLE raw_sales(tenant_id bigint,region text,channel text,code text,pay text,stamp text);
+        INSERT INTO raw_sales VALUES(1,'华东','线上',' a ','10','2026-02-01'),(1,'华东','线上','A','20','2026-02-02'),
+             (1,'华东','线下','A','5','2026-02-01'),(1,'华东','线上','  ','9','2026-02-01'),
+             (1,'华东','线上','B','12','2026-02-01'),(2,'华东','线上','B','300','2026-02-01');
+        CREATE VIEW raw_sales_v AS SELECT * FROM raw_sales;
+        CREATE VIEW storefront.backfill_v AS SELECT * FROM (VALUES (1,'华东','线上','A','30','2026-02-03'),
+             (1,'华东','线上',' c','4','2026-02-01'),(2,'华东','线上','C','900','2026-02-02'))
+             AS data(tenant_id,region,channel,business_key,amount,d);
+        GRANT SELECT ON raw_sales_v,storefront.backfill_v TO reader;
         GRANT USAGE ON SCHEMA storefront TO reader;
         GRANT SELECT ON storefront.branch_v TO reader;
         CREATE TABLE join_products(tenant_id bigint,region text,channel text,product_id int,category text);
@@ -1477,6 +1569,7 @@ DATAAGENT_DIRECT_TARGETS=POSTGRESQL@warehouse:5432/postgres
         verify_join_models(call, sql)
         verify_direct_connection(call, password, sql, origin)
         verify_intake(call, sql, origin)
+        verify_preparation(call, sql, origin)
         verify_file_connection(call, sql)
         verify_metric_tree(call)
         if rollup:

@@ -29,7 +29,13 @@ class Datasets {
 
 	record Definition(String name, String source, String view, List<Field> fields, String grain,
 		@JsonInclude(JsonInclude.Include.NON_NULL) ModelJoin.Relation join,
-		@JsonInclude(JsonInclude.Include.NON_EMPTY) Map<String, String> relatedFields) {
+		@JsonInclude(JsonInclude.Include.NON_EMPTY) Map<String, String> relatedFields,
+		@JsonInclude(JsonInclude.Include.NON_NULL) Preparation.Spec preparation) {
+		Definition(String name, String source, String view, List<Field> fields, String grain,
+				ModelJoin.Relation join, Map<String,String> relatedFields) {
+			this(name,source,view,fields,grain,join,relatedFields,null);
+		}
+
 		Definition {
 			relatedFields = relatedFields == null ? Map.of() : relatedFields;
 		}
@@ -43,7 +49,8 @@ class Datasets {
 			for (Field field : visible) {
 				if (relatedFields.containsKey(field.key())) related.put(field.key(), relatedFields.get(field.key()));
 			}
-			return new Definition(name, source, view, visible, grain, join == null ? null : join.project(visible), related);
+			return new Definition(name, source, view, visible, grain, join == null ? null : join.project(visible), related,
+				preparation == null ? null : preparation.bind(this));
 		}
 
 		Definition catalog() {
@@ -207,6 +214,8 @@ class Datasets {
 		var definition = release.definition();
 		var source = sources.get(definition.source());
 		if (release.retired() || source == null || source.disabled()) return null;
+		if (definition.preparation()!=null && definition.preparation().append().stream()
+			.anyMatch(a -> !sources.containsKey(a.source()) || sources.get(a.source()).disabled())) return null;
 		if (definition.join() != null && definition.join().source() != null) {
 			var right = sources.get(definition.join().source());
 			if (right == null || right.disabled()) return null;
@@ -340,7 +349,7 @@ class Datasets {
 					authorize.run();
 					if (!key.equals(partition(actor, command))) throw Metadata.conflict();
 				});
-			if (window != null && d.join() != null && d.join().source() != null) {
+			if (window != null && d.preparation() == null && d.join() != null && d.join().source() != null) {
 				return withJoin(actor.tenant(), d, join -> {
 					checkShape(d, join);
 					return Federation.run(join, ScopedView.parameters(actor), window, ready -> build.apply(ready.table()));
@@ -393,7 +402,14 @@ class Datasets {
 		});
 	}
 
+	<T> T appendSource(Actor actor, Preparation.Append append, Function<Table,T> action) {
+		var source = source(actor.tenant(), append.source());
+		if (source.disabled() || "ledger".equals(source.binding())) throw SalesScope.denied();
+		return warehouse.use(actor.tenant(),source.binding(),append.view(),action);
+	}
+
 	<T> T use(Actor actor, Definition definition, Function<Table, T> action) {
+		if (definition.preparation()!=null) return PreparationEngine.run(this, actor, definition, ready -> action.apply(ready.table()));
 		if (definition.join() == null) return use(actor.tenant(), definition, action);
 		return withJoin(actor.tenant(), definition, join -> {
 			checkShape(definition, join);
@@ -471,6 +487,21 @@ class Datasets {
 	private Definition validate(Actor actor, Definition d, boolean publishing) {
 		long tenant = actor.tenant();
 		checkDefinition(d);
+		if (d.preparation()!=null) {
+			Preparation.validate(d);
+			var raw = Preparation.raw(d);
+			validate(actor,raw,false);
+			if ("ledger".equals(source(tenant,d.source()).binding())) throw SalesScope.denied();
+			for (var a : d.preparation().append()) appendSource(actor,a,t -> {
+				Preparation.checkMapping(raw,a,t.fields());
+				return null;
+			});
+			if (publishing) {
+				if (raw.join()!=null) withJoin(tenant,raw,j -> { j.requireUnique(Map.of("tenant",tenant),false); return null; });
+				PreparationEngine.run(this,actor,d,PreparationEngine.Completed::counts);
+			}
+			return d;
+		}
 		var source = source(tenant, d.source());
 		if (source.disabled()) throw SalesScope.denied();
 		if (d.join() == null) {
@@ -489,7 +520,7 @@ class Datasets {
 	}
 
 	static void checkDefinition(Definition d) {
-		if (d == null || !label(d.name()) || d.view() == null || d.fields() == null || d.fields().isEmpty()
+		if (d == null || !label(d.source()) || !label(d.name()) || d.view() == null || d.fields() == null || d.fields().isEmpty()
 			|| d.fields().size() > 64 || d.grain() != null && !label(d.grain())
 			|| d.fields().stream().anyMatch(f -> f == null || f.key() == null)) throw SalesPlan.invalid();
 		var keys = d.fields().stream().map(Field::key).collect(Collectors.toSet());
@@ -525,7 +556,19 @@ class Datasets {
 			return warehouse.use(tenant, left.binding(), d.view(), a -> warehouse.use(tenant, right.binding(), d.join().view(),
 				b -> Discovery.find(a, b, ScopedView.parameters(actor))));
 		}
-		if ("previewJoin".equals(command.action())) return draftPreview(actor, command.dataset());
+		if ("previewJoin".equals(command.action())) {
+			checkDefinition(command.dataset());
+			Preparation.validate(command.dataset());
+			return draftPreview(actor, Preparation.raw(command.dataset()));
+		}
+		if ("previewPreparation".equals(command.action())) {
+			actor.require("data:preview");
+			actor.require("data:profile");
+			var d = validate(actor,command.dataset(),false);
+			if (d.preparation()==null) throw SalesPlan.invalid();
+			return PreparationEngine.run(this,actor,d,ready -> new PreparationEngine.Preview(
+				sample(scoped(actor,d,ready.table())), ready.counts()));
+		}
 		if ("testDirect".equals(command.action())) return updateDirect(actor, command, false);
 		if ("inspect".equals(command.action())) {
 			var source = source(tenant, command.id());
@@ -779,7 +822,7 @@ class Datasets {
 	}
 
 	private static boolean references(Definition d, String id) {
-		return id.equals(d.source()) || d.join() != null && (id.equals(d.join().source()) || d.join().extra().stream().anyMatch(a -> id.equals(a.source())));
+		return id.equals(d.source()) || d.preparation()!=null && d.preparation().uses(id) || d.join() != null && (id.equals(d.join().source()) || d.join().extra().stream().anyMatch(a -> id.equals(a.source())));
 	}
 
 	private void ensureUnused(long tenant, String id) {
@@ -837,6 +880,8 @@ class Datasets {
 			int pos = 1;
 			for (Field f : view.fields()) {
 				String value = rs.getString(pos++);
+				if (value != null && f.type().equalsIgnoreCase("DECIMAL") && value.matches("-?[0-9.]+[Ee][+-]?[0-9]{1,3}"))
+					value = new java.math.BigDecimal(value).toPlainString();
 				row.put(f.key(), value != null && value.length() > 200 ? value.substring(0, 200) : value);
 			}
 			return row;

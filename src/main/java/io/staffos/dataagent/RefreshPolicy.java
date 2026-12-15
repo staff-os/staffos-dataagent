@@ -25,6 +25,8 @@ record RefreshPolicy(int minutes, String dateField, int days, int minRows, List<
 		for (var field : model.fields()) allowed.add(field.key());
 		if (!allowed.containsAll(required) || uniqueField != null && !allowed.contains(uniqueField)) throw SalesPlan.invalid();
 		if (dateField == null) return;
+		if (model.preparation() != null && !model.preparation().keys().isEmpty() && !model.preparation().keys().contains(dateField))
+			throw SalesPlan.invalid();
 		if (model.relatedFields().containsKey(dateField)
 			|| model.join() != null && model.join().extra().stream().anyMatch(a -> a.outputs().containsKey(dateField))
 			|| model.fields().stream().noneMatch(f -> f.key().equals(dateField) && f.role() == Role.TIME && "DATE".equalsIgnoreCase(f.type())))

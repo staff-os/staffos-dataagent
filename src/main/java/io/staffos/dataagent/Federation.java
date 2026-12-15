@@ -45,7 +45,11 @@ final class Federation {
 	}
 
 	static <T> T run(ModelJoin source, Map<String, Object> params, Materializations.Window window, Function<Joined,T> read) {
-		if (!SLOTS.tryAcquire()) throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "跨源任务繁忙，请稍后重试");
+		return temporary(SLOTS, jdbc -> read.apply(assemble(source, jdbc, params, window)));
+	}
+
+	static <T> T temporary(Semaphore slots, Function<JdbcTemplate,T> action) {
+		if (!slots.tryAcquire()) throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "跨源任务繁忙，请稍后重试");
 		java.nio.file.Path path = null;
 		try {
 			path = java.nio.file.Files.createTempDirectory("analytics-join-");
@@ -54,12 +58,12 @@ final class Federation {
 				var jdbc = new JdbcTemplate(new SingleConnectionDataSource(conn, true));
 				jdbc.setQueryTimeout(40);
 				conn.setAutoCommit(false);
-				return read.apply(assemble(source, jdbc, params, window));
+				return action.apply(jdbc);
 			}
 		} catch (SQLException | java.io.IOException e) {
 			throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "跨源计算资源不可用");
 		} finally {
-			SLOTS.release();
+			slots.release();
 			if (path != null) org.springframework.util.FileSystemUtils.deleteRecursively(path.toFile());
 		}
 	}
@@ -185,7 +189,7 @@ final class Federation {
 		}
 	}
 
-	private static String type(ResultSetMetaData md, int i) throws SQLException {
+	static String type(ResultSetMetaData md, int i) throws SQLException {
 		return switch (md.getColumnType(i)) {
 			case Types.VARCHAR, Types.NVARCHAR, Types.LONGVARCHAR, Types.CHAR -> "VARCHAR";
 			case Types.TINYINT, Types.SMALLINT, Types.INTEGER, Types.BIGINT -> "NUMERIC(38)";
