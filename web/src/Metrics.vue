@@ -15,6 +15,7 @@ import {
   type Query,
 } from './metrics'
 import SemanticDesigner from './catalog/SemanticDesigner.vue'
+import FormulaTree from './catalog/FormulaTree.vue'
 import MetricLineage from './catalog/MetricLineage.vue'
 import MetricResult from './MetricResult.vue'
 
@@ -456,6 +457,7 @@ perform(load)
                   </option>
                 </select></label
               >
+              <FormulaTree :definition="editor" :releases="[...library.current,...library.history]" :editing="original?.id" />
             </template>
             <template v-else>
               <label

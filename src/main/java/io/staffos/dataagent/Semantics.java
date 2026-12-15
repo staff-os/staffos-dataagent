@@ -19,10 +19,10 @@ import io.staffos.dataagent.Warehouse.Role;
 @Service
 class Semantics {
 	enum Op {
-		SUM, COUNT, AVG, MIN, MAX, DISTINCT, ADD, SUBTRACT, DIVIDE, PERCENT;
+		SUM, COUNT, AVG, MIN, MAX, DISTINCT, ADD, SUBTRACT, MULTIPLY, DIVIDE, PERCENT;
 
 		boolean composite() {
-			return this == ADD || this == SUBTRACT || this == DIVIDE || this == PERCENT;
+			return this == ADD || this == SUBTRACT || this == MULTIPLY || this == DIVIDE || this == PERCENT;
 		}
 	}
 

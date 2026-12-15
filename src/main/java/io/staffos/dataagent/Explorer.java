@@ -42,7 +42,7 @@ class Explorer {
 	record Result(Query query, Release metric, String dataset, String batch, Interval prior, Item total, List<Item> rows) {
 	}
 
-	private record Bucket(boolean prior, boolean total, List<String> labels, BigDecimal value) {
+	private record Bucket(boolean prior, boolean total, List<String> labels, BigDecimal value, Map<String, BigDecimal> components) {
 	}
 
 	private final Datasets datasets;
@@ -136,6 +136,17 @@ class Explorer {
 	}
 
 	Result run(Actor actor, Query q) {
+		return run(actor, q, null);
+	}
+
+	// 每个分组同时保留各层计算值。所有贡献共用同一条查询的来源、筛选与对比期。
+	Map<String, Result> components(Actor actor, Query query) {
+		var values = new LinkedHashMap<String, Result>();
+		run(actor, query, values);
+		return values;
+	}
+
+	private Result run(Actor actor, Query q, Map<String, Result> components) {
 		var checked = validate(actor, q);
 		var metric = checked.metric();
 		var spec = metric.spec();
@@ -147,7 +158,7 @@ class Explorer {
 		var snapshot = ledger ? sales.snapshot(scope) : null;
 		if (ledger && q.time() != null && (!"posted_day".equals(q.time()) || q.start().isBefore(snapshot.previousStart())
 			|| q.end().isAfter(snapshot.endExclusive()) || prior != null && prior.start().isBefore(snapshot.previousStart()))) throw Metadata.conflict();
-		var cached = cache.lookup(new ResultCache.Key(actor, q, metric, definition, snapshot, null), () -> {
+		java.util.function.Supplier<Result> live = () -> {
 			boolean sumsOnly = tree.values().stream().allMatch(r -> r.spec().op().composite() || r.spec().op() == Op.SUM);
 			return datasets.query(actor, spec.dataset(), spec.version(), definition, sumsOnly, (table, batch) -> {
 				var args = new HashMap<>(ScopedView.parameters(actor));
@@ -166,19 +177,27 @@ class Explorer {
 				boolean summarized = rollup && ledger && Semantics.SALES.contains(metric);
 				var conditions = where;
 				java.util.function.Supplier<Result> compute = () -> {
-					var buckets = execute(table, q, prior, tree, conditions, args, summarized);
+					var buckets = execute(table, q, prior, tree, conditions, args, summarized, components != null);
+					if (components != null) {
+						for (var r : tree.values()) {
+							var input = new Query(r.key(), q.groups(), q.filters(), q.time(), q.start(), q.end(), q.compare());
+							components.put(r.key(), result(input, r, definition.name(), ledger ? snapshot.batch() : batch, prior, buckets));
+						}
+						return components.get(q.metric());
+					}
 					return result(q, metric, definition.name(), ledger ? snapshot.batch() : batch, prior, buckets);
 				};
-				return batch == null ? compute.get() : cache.lookup(new ResultCache.Key(actor, q, metric, definition, null, batch), compute);
+				return components != null || batch == null ? compute.get() : cache.lookup(new ResultCache.Key(actor, q, metric, definition, null, batch), compute);
 			});
-		});
+		};
+		var cached = components != null ? live.get() : cache.lookup(new ResultCache.Key(actor, q, metric, definition, snapshot, null), live);
 		if (ledger && !snapshot.equals(sales.snapshot(scope))) throw Metadata.conflict();
 		datasets.published(actor, spec.dataset(), spec.version());
 		return cached;
 	}
 
 	private static List<Bucket> execute(Table table, Query q, Interval prior, Map<String, Release> tree, String where, Map<String, Object> args,
-		boolean summarized) {
+		boolean summarized, boolean keepComponents) {
 		boolean hive = table.engine() == Warehouse.Engine.HIVE;
 		boolean clickhouse = table.engine() == Warehouse.Engine.CLICKHOUSE;
 		var formulas = new ArrayList<String>();
@@ -248,7 +267,7 @@ class Explorer {
 				value = s.op().composite() ? calculate(s.op(), values.get(s.left()), values.get(s.right())) : aggregateValue(rs, pos++, hive);
 				values.put(release.key(), value);
 			}
-			return new Bucket(rs.getInt(1) == 1, total, labels, value);
+			return new Bucket(rs.getInt(1) == 1, total, labels, value, keepComponents ? values : null);
 		});
 		if (rows.size() > 1002) throw SalesPlan.invalid();
 		return rows;
@@ -279,6 +298,11 @@ class Explorer {
 		return switch (op) {
 			case ADD -> a.add(b);
 			case SUBTRACT -> a.subtract(b);
+			case MULTIPLY -> {
+				var product = a.multiply(b).setScale(6, RoundingMode.HALF_UP);
+				if (product.precision() > 38) throw SalesPlan.invalid();
+				yield product;
+			}
 			case DIVIDE, PERCENT -> b.signum() == 0 ? null : (op == Op.PERCENT ? a.movePointRight(2) : a).divide(b, 6, RoundingMode.HALF_UP);
 			default -> throw SalesPlan.invalid();
 		};
@@ -295,7 +319,7 @@ class Explorer {
 		var totals = new BigDecimal[2];
 		for (var row : buckets) {
 			var values = row.total() ? totals : groups.computeIfAbsent(row.labels(), k -> new BigDecimal[2]);
-			values[row.prior() ? 1 : 0] = row.value();
+			values[row.prior() ? 1 : 0] = row.components() == null ? row.value() : row.components().get(metric.key());
 		}
 		if (groups.size() > 500) throw SalesPlan.invalid();
 		var ranked = groups.values().stream().map(v -> v[0]).filter(Objects::nonNull).sorted(Comparator.reverseOrder()).toList();

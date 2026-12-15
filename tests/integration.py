@@ -435,6 +435,55 @@ def verify_direct_connection(call, password):
     print("页面配置数据库、目标限制、连接测试、密码保密和复用通过")
 
 
+def verify_metric_tree(call):
+    from datetime import date, timedelta
+
+    end = date.fromisoformat(call("metrics", sid="manager")["end"])
+    q = dict(metric="NET@2", groups=["region", "channel"], filters={}, time="posted_day",
+             start=str(end-timedelta(days=7)), end=str(end), compare="PREVIOUS")
+    batch = call("studies/run", q, "manager")["result"]["batch"]
+
+    def tree(metric, **options):
+        return call("studies/tree", dict(query=dict(q, metric=metric, **options), batch=batch), "manager")["root"]
+
+    def reconcile(node):
+        if node["children"]:
+            total = sum(c["effect"] for c in node["children"])
+            assert abs(total + node["residual"] - node["effect"]) < 1e-5, node
+            for child in node["children"]:
+                reconcile(child)
+
+    call("studies/tree", dict(query=q, batch="expired"), "manager", 409)
+    call("studies/tree", dict(query=dict(q, compare="NONE"), batch=batch), "manager", 400)
+    call("studies/tree", dict(query=dict(q, filters={"region":"华南"}), batch=batch), "manager", 403)
+    call("studies/tree", dict(query=q, batch=batch, children=[]), "manager", 400)
+    for key in ("NET@2", "PAY_AVG@1", "RETURN_RATE@1", "RETURN_AVG@1"):
+        reconcile(tree(key))
+    assert tree("PAY_MAX@1")["note"].startswith("非可加")
+    assert tree("RETURN_AVG@1")["children"][0]["share"] is None
+    assert tree("NET@2", filters={"region":"华东"})["effect"] == -25000000
+
+    def publish(name, op, left, right):
+        spec = dict(name=name, aliases=[], meaning="按封账期复核", unit="分", dataset="sales",
+                    version=1, op=op, left=left, right=right)
+        draft = call("metrics/edit", dict(action="submit", revision=0, spec=spec), "manager")
+        review = dict(id=draft["id"], revision=1, approve=True, evidence="与账本对账")
+        call("metrics/review", review, "manager", 403)
+        call("metrics/review", review, "reviewer")
+        return draft["id"] + "@1"
+
+    product = publish("量价实收", "MULTIPLY", "PAY_AVG@1", "PAY_COUNT@1")
+    key = publish("量价净额", "SUBTRACT", product, "REFUND@1")
+    root = tree(key)
+    reconcile(root)
+    paid, refund = root["children"]
+    price, quantity = paid["children"]
+    assert root["effect"] == -20000000 and paid["effect"] == -15000000 and refund["effect"] == -5000000
+    assert price["effect"] == 13125000 and quantity["effect"] == -28125000
+    assert len(price["children"][0]["children"][0]["children"][0]["labels"]) == 2
+    print("自定义量价净额、重复依赖、公式与两层业务维度逐级对平，越权和旧批次拒绝通过")
+
+
 def verify_studies(call):
     from datetime import date, timedelta
 
@@ -1109,6 +1158,7 @@ DATAAGENT_DIRECT_TARGETS=POSTGRESQL@warehouse:5432/postgres
         verify_join_models(call, sql)
         verify_direct_connection(call, password)
         verify_file_connection(call)
+        verify_metric_tree(call)
         if rollup:
             restart_test(call)
         sql("INSERT INTO batches SELECT * FROM batches;")

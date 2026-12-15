@@ -11,8 +11,10 @@ class StudyController {
 	private final Diagnosis diagnosis;
 	private final Metadata meta;
 	private final Attribution attribution;
+	private final MetricTrees trees;
 
-	StudyController(StaffAccess access, Studies studies, Diagnosis diagnosis, Metadata meta, Attribution attribution) {
+	StudyController(StaffAccess access, Studies studies, Diagnosis diagnosis, Metadata meta, Attribution attribution, MetricTrees trees) {
+		this.trees = trees;
 		this.attribution = attribution;
 		this.access = access;
 		this.studies = studies;
@@ -33,6 +35,11 @@ class StudyController {
 	@PostMapping("/studies/run")
 	Diagnosis.Analysis run(@RequestBody Explorer.Query query, HttpServletRequest request) {
 		return access.checked(request, actor -> diagnosis.run(actor, query));
+	}
+
+	@PostMapping("/studies/tree")
+	MetricTrees.Report tree(@RequestBody MetricTrees.Input input, HttpServletRequest request) {
+		return access.checked(request, actor -> trees.run(actor, input));
 	}
 
 	@PostMapping("/studies/attribute")

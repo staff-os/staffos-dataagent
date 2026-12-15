@@ -1,7 +1,7 @@
 import type { Asset } from './data'
 export const ops = {
   SUM:'求和', COUNT:'非空计数', DISTINCT:'去重计数', MAX:'最大值', MIN:'最小值', AVG:'平均值',
-  ADD:'相加', SUBTRACT:'相减', DIVIDE:'相除', PERCENT:'百分比',
+  ADD:'相加', SUBTRACT:'相减', MULTIPLY:'相乘', DIVIDE:'相除', PERCENT:'百分比',
 }
 export type Op = keyof typeof ops
 export interface Spec {
@@ -29,4 +29,4 @@ export function shift(day:string, count:number) {
   d.setUTCDate(d.getUTCDate()+count)
   return d.toISOString().slice(0,10)
 }
-export const combined = (op:Op) => ['ADD','SUBTRACT','DIVIDE','PERCENT'].includes(op)
+export const combined = (op:Op) => ['ADD','SUBTRACT','MULTIPLY','DIVIDE','PERCENT'].includes(op)
