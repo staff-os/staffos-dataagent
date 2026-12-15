@@ -20,11 +20,13 @@ import io.staffos.dataagent.Warehouse.Engine;
 final class ExternalPools {
 	private static final int MAX_POOLS = 16;
 	private static final int CAPACITY = 4;
+	private static final int MAX_BORROWERS = 2 * CAPACITY;
 	private final Map<ConnectionSpec, Entry> pools = new LinkedHashMap<>(16, .75f, true);
 
-	record Stats(int active, int idle, int waiting, int capacity) {}
+	record Stats(int active, int idle, int waiting, int capacity, int admissionLimit, PoolActivity.Window activity) {}
 	private static final class Entry {
 		final HikariDataSource pool;
+		final PoolActivity activity = new PoolActivity();
 		long touched;
 		int borrowers;
 		boolean retired;
@@ -68,6 +70,12 @@ final class ExternalPools {
 			entry = new Entry(new HikariDataSource(config));
 			pools.put(spec, entry);
 		}
+		// 每池最多四个物理连接和四个额外借用名额。超过总数时快速返回，避免积压请求线程。
+		if (entry.borrowers>=MAX_BORROWERS) {
+			entry.activity.add(java.time.Instant.now(),PoolActivity.Outcome.SATURATED,0,null);
+			throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.TOO_MANY_REQUESTS,
+				"数据源排队已满，请稍后重试");
+		}
 		entry.borrowers++;
 		return entry;
 	}
@@ -76,17 +84,29 @@ final class ExternalPools {
 
 	<T> T use(ConnectionSpec spec, Properties props, Work<T> work) throws SQLException {
 		var entry = reserve(spec, props);
+		long start = System.nanoTime();
+		long acquired = 0;
+		var result = PoolActivity.Outcome.ACQUIRE_FAILED;
 		try {
 			Connection connection;
 			try {
 				connection = entry.pool.getConnection();
+				acquired = System.nanoTime();
 			} catch (SQLException e) {
 				throw new Warehouse.ConnectionUnavailable(e);
 			}
 			try (connection) {
-				return work.run(connection);
+				QueryControl.checkpoint();
+				var value = work.run(connection);
+				result = PoolActivity.Outcome.COMPLETE;
+				return value;
+			} catch (SQLException | RuntimeException failure) {
+				result = PoolActivity.outcome(failure);
+				throw failure;
 			}
 		} finally {
+			long end = System.nanoTime();
+			entry.activity.add(java.time.Instant.now(),result,(acquired==0?end:acquired)-start,acquired==0?null:end-acquired);
 			synchronized (this) {
 				entry.borrowers--;
 				if (entry.retired && entry.borrowers == 0) entry.pool.close();
@@ -107,9 +127,10 @@ final class ExternalPools {
 
 	synchronized Stats stats(ConnectionSpec spec) {
 		var entry = pools.get(spec);
-		if (entry == null) return new Stats(0, 0, 0, CAPACITY);
+		if (entry == null) return new Stats(0,0,0,CAPACITY,MAX_BORROWERS,new PoolActivity().snapshot(java.time.Instant.now()));
 		var bean = entry.pool.getHikariPoolMXBean();
-		return new Stats(bean.getActiveConnections(), bean.getIdleConnections(), bean.getThreadsAwaitingConnection(), CAPACITY);
+		return new Stats(bean.getActiveConnections(), bean.getIdleConnections(), bean.getThreadsAwaitingConnection(), CAPACITY,
+			MAX_BORROWERS,entry.activity.snapshot(java.time.Instant.now()));
 	}
 
 	@Scheduled(fixedDelay = 60000)

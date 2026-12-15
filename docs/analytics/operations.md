@@ -5,9 +5,9 @@
 交付包面向 Linux amd64 和支持 !reset 的 Docker Compose。压缩包外的 .sha256 文件校验整个包，解压目录中的 SHA256SUMS 校验每一项。仅在受信任的构建机运行打包脚本。部署包中不含用户配置、凭据或业务数据。
 
 ```sh
-sha256sum -c StaffOS-DataAgent-1.27.0-linux-amd64.tar.gz.sha256
-tar -xzf StaffOS-DataAgent-1.27.0-linux-amd64.tar.gz
-cd StaffOS-DataAgent-1.27.0-linux-amd64
+sha256sum -c StaffOS-DataAgent-1.28.0-linux-amd64.tar.gz.sha256
+tar -xzf StaffOS-DataAgent-1.28.0-linux-amd64.tar.gz
+cd StaffOS-DataAgent-1.28.0-linux-amd64
 sha256sum -c SHA256SUMS
 docker load -i images.tar
 docker compose -f compose.yaml -f deploy/offline.yaml config --quiet
@@ -31,7 +31,7 @@ docker compose ps
 设置与部署一致的 COMPOSE_FILE 和项目名称，运行 `bash deploy/backup.sh /受控备份目录`。脚本在独立元数据库执行 pg_dump，检查归档目录后生成校验文件。按组织要求加密并限制备份目录访问。库含用户编号、权限、资产定义、历史和运行日志，勿上传公共仓库。分开管理只读分析库和密钥文件的备份。
 
 ```sh
-export RESTORE_IMAGE=staffos-dataagent-postgres:1.27.0
+export RESTORE_IMAGE=staffos-dataagent-postgres:1.28.0
 bash deploy/verify-restore.sh /受控备份目录/dataagent-时间戳.dump
 ```
 
@@ -79,3 +79,7 @@ docker compose exec -T analytics-api sh -c 'test -r /run/staffos-access/entitlem
 适配器只按初始化名单查询 IAM 上下文，上限 512 个身份、并发 6 个。使用独立输出目录和 0640 文件原子替换。只存租户、人员和主组织编号、管理与发布资格、核验和到期时间、随机授权标记。目录不可对外发布。同步耗时与失败会占用 75 秒有效期，部署前实测整轮延迟，保持时钟同步。更新以单文件挂载的策略、脚本或平台凭据时重建对应容器并检查健康状态。不要把授权结果备份回滚成较早版本。
 
 在工作台核实授权时间和独立复核资格。同步不可用时检查平台网络、时间、挂载组权限和适配器健康状态，日志只记录故障类别。授权过期时服务任务拒绝取数，个人会话与常规直查另行校验。处理恢复按[告警处置](data-center.md#调度撤权与告警处置)重新申请。回退到未校验动态授权的旧版前先撤销全部服务任务。验证用例见 `python3 tests/test_iam_projection.py` 和 `tests/integration.py --rollup --timer`。
+
+## 外部连接池排队
+
+PostgreSQL 和 MySQL 的每个活动池限制 4 个物理连接，最多同时受理 8 个借用流程。队列已满时返回 429，服务调度按原有退避计划重试。查看[运行情况和排查说明](data-center.md#连接运行情况与同库复用)。使用 `python tests/source_load.py` 在独立临时库复现重复引用和突发请求。请勿在共享网关上运行压力测试。

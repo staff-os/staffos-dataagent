@@ -447,7 +447,7 @@ class Datasets {
 		if (d.preparation()!=null) {
 			report = PreparationEngine.run(this,actor,d,ready -> {
 				var counts = ready.counts();
-				stages.add(new ScanPlan.Stage("prepare",counts.input(),d.fields().size(),0,(System.nanoTime()-start)/1000000));
+				stages.add(new ScanPlan.Stage("prepare",counts.input(),d.fields().size(),0,(System.nanoTime()-start)/1000000,1));
 				return plan.measure(actor,d,"PREPARE",stages,ready.table(),start);
 			});
 		} else {
@@ -481,14 +481,21 @@ class Datasets {
 		var source = source(tenant, definition.source());
 		if (source.disabled()) throw SalesScope.denied();
 		if ("ledger".equals(source.binding())) throw SalesPlan.invalid();
-		if (relation.source() != null) {
-			var right = source(tenant, relation.source());
-			if (right.disabled()) throw SalesScope.denied();
-			if ("ledger".equals(right.binding()) || right.binding().equals(source.binding())) throw SalesPlan.invalid();
-			var result = warehouse.use(tenant, source.binding(), definition.view(), main ->
-				warehouse.use(tenant, right.binding(), relation.view(), related ->
-					openArms(tenant, new ModelJoin(main, related, definition), action)));
-			if (!source.equals(source(tenant, definition.source())) || !right.equals(source(tenant, relation.source())))
+		if (relation.source()!=null) {
+			var before = revisions(tenant,definition);
+			if (before==null) throw SalesPlan.invalid();
+			var inputs = new ArrayList<Warehouse.Input>();
+			inputs.add(new Warehouse.Input(source.binding(),definition.view()));
+			for (var arm : ModelJoin.arms(definition)) {
+				var dependency = source(tenant, arm.source());
+				if (dependency.disabled()) throw SalesScope.denied();
+				if ("ledger".equals(dependency.binding()) || inputs.size()==1 && source.binding().equals(dependency.binding()))
+					throw SalesPlan.invalid();
+				inputs.add(new Warehouse.Input(dependency.binding(),arm.view()));
+			}
+			var result = warehouse.together(tenant,inputs,tables -> action.apply(
+				new ModelJoin(tables.get(0),tables.get(1),definition,tables.subList(2,tables.size()))));
+			if (!before.equals(revisions(tenant,definition)) || !source.equals(source(tenant,definition.source())))
 				throw Metadata.conflict();
 			return result;
 		}
@@ -496,22 +503,6 @@ class Datasets {
 		T result = warehouse.join(tenant, source.binding(), definition.view(), relation.view(),
 			(main, related) -> action.apply(new ModelJoin(main, related, definition)));
 		if (!source.equals(source(tenant, definition.source()))) throw Metadata.conflict();
-		return result;
-	}
-
-	private <T> T openArms(long tenant, ModelJoin join, Function<ModelJoin,T> action) {
-		var arms = join.definition().join().extra();
-		int index = join.others().size();
-		if (index == arms.size()) return action.apply(join);
-		var arm = arms.get(index);
-		var dependency = source(tenant, arm.source());
-		if (dependency.disabled() || "ledger".equals(dependency.binding())) throw SalesScope.denied();
-		var result = warehouse.use(tenant, dependency.binding(), arm.view(), table -> {
-			var tables = new ArrayList<>(join.others());
-			tables.add(table);
-			return openArms(tenant, new ModelJoin(join.main(), join.related(), join.definition(), tables), action);
-		});
-		if (!dependency.equals(source(tenant, arm.source()))) throw Metadata.conflict();
 		return result;
 	}
 
@@ -603,8 +594,12 @@ class Datasets {
 			var left = source(tenant, d.source());
 			var right = source(tenant, d.join().source());
 			if (left.disabled() || right.disabled() || "ledger".equals(left.binding()) || "ledger".equals(right.binding())) throw SalesScope.denied();
-			return warehouse.use(tenant, left.binding(), d.view(), a -> warehouse.use(tenant, right.binding(), d.join().view(),
-				b -> Discovery.find(a, b, ScopedView.parameters(actor))));
+			var pins = revisions(tenant,d);
+			var result = warehouse.together(tenant,List.of(new Warehouse.Input(left.binding(),d.view()),
+				new Warehouse.Input(right.binding(),d.join().view())),tables ->
+				Discovery.find(tables.get(0),tables.get(1),ScopedView.parameters(actor)));
+			if (pins==null || !pins.equals(revisions(tenant,d))) throw Metadata.conflict();
+			return result;
 		}
 		if ("previewJoin".equals(command.action())) {
 			checkDefinition(command.dataset());

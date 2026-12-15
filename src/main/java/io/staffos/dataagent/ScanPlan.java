@@ -18,7 +18,7 @@ import io.staffos.dataagent.Warehouse.Table;
 record ScanPlan(String time, List<Interval> ranges, Map<String,String> filters, Set<String> columns) {
 	record Trial(String time, LocalDate start, LocalDate end, Explorer.Compare compare,
 		Map<String,String> filters, List<String> columns) {}
-	record Stage(String input, long rows, int columns, long bytes, long millis) {}
+	record Stage(String input, long rows, int columns, long bytes, long millis, int roles) {}
 	record Report(String strategy, List<String> pushed, List<String> residual, List<Interval> ranges,
 		List<Stage> stages, int selected, int available, long rows, long elapsedMillis, long countMillis) {}
 

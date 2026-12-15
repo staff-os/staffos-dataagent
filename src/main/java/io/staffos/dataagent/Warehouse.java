@@ -194,6 +194,40 @@ class Warehouse {
 		return external(c, true, jdbc -> action.apply(table(c, jdbc, mainView), table(c, jdbc, relatedView)));
 	}
 
+	record Input(String binding, String view) {}
+
+	// 先按连接键排序，再为每个连接借一个只读会话。表顺序仍由已校验的模型决定。
+	// 同一个凭据在本次调用结束后归还。不在请求、租户或不同连接键间共享事务。
+	<T> T together(long tenant, List<Input> requested, Function<List<Table>,T> action) {
+		if (requested.isEmpty() || requested.size()>5) throw SalesPlan.invalid();
+		var bindings = requested.stream().map(Input::binding).distinct().sorted().toList();
+		return borrow(tenant,requested,bindings,new java.util.HashMap<>(),action);
+	}
+
+	private <T> T borrow(long tenant, List<Input> requested, List<String> bindings, Map<Input,Table> opened,
+			Function<List<Table>,T> action) {
+		QueryControl.checkpoint();
+		if (bindings.isEmpty()) return action.apply(requested.stream().map(opened::get).toList());
+		String binding = bindings.get(0);
+		var group = requested.stream().filter(input->binding.equals(input.binding())).distinct().toList();
+		var rest = bindings.subList(1,bindings.size());
+		if ("ledger".equals(binding)) throw SalesPlan.invalid();
+		if (FileSources.isBinding(binding)) {
+			if (group.size()!=1 || files==null) throw SalesScope.denied();
+			var entry = group.get(0);
+			return files.use(tenant,binding,entry.view(),table->{
+				opened.put(entry,table);
+				return borrow(tenant,requested,rest,opened,action);
+			});
+		}
+		var spec = connection(tenant,binding,group.get(0).view());
+		if (group.stream().anyMatch(entry->!spec.views().contains(entry.view()))) throw SalesScope.denied();
+		return external(spec,true,jdbc->{
+			for (var entry : group) opened.put(entry,table(spec,jdbc,entry.view()));
+			return borrow(tenant,requested,rest,opened,action);
+		});
+	}
+
 	private ConnectionSpec connection(long tenant, String binding, String view) {
 		if (DirectConnections.isBinding(binding) && direct != null) {
 			var spec = direct.connection(tenant, binding);

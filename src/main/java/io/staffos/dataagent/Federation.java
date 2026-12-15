@@ -72,10 +72,44 @@ final class Federation {
 		}
 	}
 
+	private record DimensionKey(Table table, List<String> matching) {}
+	private record Dimension(DimensionKey key, Set<String> columns, List<Integer> roles) {}
+
+	// 一张维表可能同时扮演多个角色。相同会话、视图和匹配键才共用一份临时数据。
+	// 输出字段取并集，保留所有级联键。匹配键不同会改变空键过滤和唯一性检查，必须独立读取。
+	private static List<Table> dimensions(ModelJoin source, List<ModelJoin.Arm> arms, JdbcTemplate jdbc,
+			Map<String,Object> params, Budget budget, List<ScanPlan.Stage> stages) {
+		var groups = new java.util.LinkedHashMap<DimensionKey,Dimension>();
+		var tables = new Table[arms.size()];
+		for (int i=0; i<arms.size(); i++) {
+			var arm = arms.get(i);
+			var key = new DimensionKey(source.side(i),arm.pairs().stream().map(ModelJoin.Pair::rightKey).toList());
+			var group = groups.computeIfAbsent(key,k->new Dimension(k,new LinkedHashSet<>(k.matching()),new ArrayList<>()));
+			group.roles().add(i);
+			group.columns().addAll(arm.outputs().values());
+			for (var child : arms)
+				if (child.origin()==i+1) child.pairs().forEach(pair->group.columns().add(pair.leftKey()));
+		}
+		for (var group : groups.values()) {
+			var key = group.key();
+			String name = "dim"+group.roles().get(0);
+			var table = budget.transfer(jdbc,name,key.table(),group.columns(),params,null,null,key.matching(),stages,group.roles().size());
+			var right = key.matching().stream().map(table::quote).toList();
+			try {
+				jdbc.execute("CREATE UNIQUE INDEX idx_" + name + " ON " + name + "(" + String.join(",",right) + ")");
+			} catch (org.springframework.dao.DuplicateKeyException e) {
+				throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "维表匹配键不唯一");
+			}
+			group.roles().forEach(role->tables[role]=table);
+		}
+		return List.of(tables);
+	}
+
 	private static Joined assemble(ModelJoin source, JdbcTemplate jdbc, Map<String,Object> params, Materializations.Window window,
 			ScanPlan scan, List<ScanPlan.Stage> stages) {
 		var budget = new Budget();
 		var arms = source.arms();
+		var dimensions = dimensions(source,arms,jdbc,params,budget,stages);
 		var keys = new LinkedHashSet<>(List.of("tenant_id", "region", "channel"));
 		var projections = new ArrayList<>(List.of("m.tenant_id", "m.region", "m.channel"));
 		var links = new StringBuilder(" FROM model_main m");
@@ -87,22 +121,9 @@ final class Federation {
 			var arm = arms.get(i);
 			var pairs = arm.pairs();
 			if (arm.origin() == 0) pairs.forEach(pair -> keys.add(pair.leftKey()));
-			var columns = new LinkedHashSet<String>();
-			pairs.forEach(pair -> columns.add(pair.rightKey()));
-			columns.addAll(arm.outputs().values());
-			// 后续维表依赖上一级的物理键。即使未作为输出列，也要在本次受控计算中保留。
-			for (var child : arms) {
-				if (child.origin() == i + 1) child.pairs().forEach(pair -> columns.add(pair.leftKey()));
-			}
 			var name = "dim" + i;
-			var dimension = budget.transfer(jdbc, name, source.side(i), columns, params, null, null,
-				pairs.stream().map(ModelJoin.Pair::rightKey).toList(), stages);
+			var dimension = dimensions.get(i);
 			var right = pairs.stream().map(pair -> dimension.quote(pair.rightKey())).toList();
-			try {
-				jdbc.execute("CREATE UNIQUE INDEX idx_" + name + " ON " + name + "(" + String.join(",",right) + ")");
-			} catch (org.springframework.dao.DuplicateKeyException e) {
-				throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "维表匹配键不唯一");
-			}
 			String origin = arm.origin() == 0 ? "m" : "dim" + (arm.origin() - 1);
 			var clauses = new ArrayList<String>();
 			for (var pair : pairs) {
@@ -113,7 +134,7 @@ final class Federation {
 			String match = name + "." + right.get(0) + " IS NOT NULL";
 			matched.add(match);
 			if (arm.kind() == ModelJoin.Kind.INNER) mandatory.add(match);
-			links.append(" LEFT JOIN ").append(name).append(" ON ").append(String.join(" AND ",clauses));
+			links.append(" LEFT JOIN ").append(dimension.name()).append(" ").append(name).append(" ON ").append(String.join(" AND ",clauses));
 			arm.outputs().forEach((alias, physical) -> {
 				aliases.add(alias);
 				projections.add(name + "." + dimension.quote(physical) + " AS " + dimension.quote(alias));
@@ -124,7 +145,7 @@ final class Federation {
 			keys.add(f.key());
 			projections.add("m." + Engine.POSTGRESQL.quote(f.key()));
 		}
-		var main = budget.transfer(jdbc, "model_main", source.main(), keys, params, window, scan, List.of(), stages);
+		var main = budget.transfer(jdbc, "model_main", source.main(), keys, params, window, scan, List.of(), stages, 1);
 		var filter = mandatory.isEmpty() ? "" : " WHERE " + String.join(" AND ", mandatory);
 		var plan = "(SELECT " + String.join(",", projections) + links + filter + ") model_rows";
 		return new Joined(new Table(main.jdbc(), plan, main.engine()), () -> {
@@ -145,11 +166,11 @@ final class Federation {
 		}
 
 		Table copy(JdbcTemplate jdbc, String name, Table source, Set<String> keys, Map<String,Object> params, Materializations.Window window) {
-			return transfer(jdbc, name, source, keys, params, window, null, List.of(), null);
+			return transfer(jdbc, name, source, keys, params, window, null, List.of(), null, 1);
 		}
 
 		private Table transfer(JdbcTemplate jdbc, String name, Table source, Set<String> keys, Map<String,Object> params,
-				Materializations.Window window, ScanPlan scan, List<String> joinKeys, List<ScanPlan.Stage> stages) {
+				Materializations.Window window, ScanPlan scan, List<String> joinKeys, List<ScanPlan.Stage> stages, int roles) {
 			long start = System.nanoTime();
 			long previous = remaining;
 			QueryControl.checkpoint();
@@ -205,7 +226,7 @@ final class Federation {
 					return count;
 				}
 			});
-			if (stages!=null) stages.add(new ScanPlan.Stage(name,countRows,keys.size(),previous-remaining,(System.nanoTime()-start)/1000000));
+			if (stages!=null) stages.add(new ScanPlan.Stage(name,countRows,keys.size(),previous-remaining,(System.nanoTime()-start)/1000000, roles));
 			return target;
 		}
 	}

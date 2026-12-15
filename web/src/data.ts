@@ -32,8 +32,17 @@ export interface Watch {
   changes: { column: string; before?: string; after?: string }[]
   latest: Record<string,string>
 }
+interface PoolEvent {
+  at:string; outcome:'COMPLETE'|'ACQUIRE_FAILED'|'TIMEOUT'|'REJECTED'|'FAILED'|'CANCELLED'|'SATURATED'
+  acquireMillis:number; heldMillis:number|null
+}
+export interface Pool {
+  active:number; idle:number; waiting:number; capacity:number; admissionLimit:number
+  activity:{samples:number;borrowed:number;waitP95:number;heldP95:number;failures:number;saturated:number
+    timeouts:number;cancelled:number;rejected:number;recent:PoolEvent[]}
+}
 export interface ConnectionDetail {
-  monitor: { watch: Asset<Watch>; pool?: { active: number; idle: number; waiting: number; capacity: number } }
+  monitor: { watch: Asset<Watch>; pool?: Pool }
   changes: Change<Source>[]
   checks: Change<ConnectionCheck>[]
   file?: { engine: 'CSV' | 'EXCEL'; sheet?: string; rows: number }

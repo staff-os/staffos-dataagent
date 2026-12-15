@@ -94,10 +94,12 @@ record ModelJoin(Table main, Table related, Definition definition, List<Table> o
 		var axes = new ArrayList<Map<String,Field>>();
 		axes.add(main.fields().stream().collect(Collectors.toMap(Field::key, Function.identity())));
 		var output = new LinkedHashMap<>(axes.get(0));
+		var physical = new LinkedHashMap<Table,Map<String,Field>>();
+		physical.put(main,axes.get(0));
 		var links = arms();
 		for (int i = 0; i < links.size(); i++) {
 			var arm = links.get(i);
-			var right = side(i).fields().stream().collect(Collectors.toMap(Field::key, Function.identity()));
+			var right = physical.computeIfAbsent(side(i),t -> t.fields().stream().collect(Collectors.toMap(Field::key, Function.identity())));
 			var left = axes.get(arm.origin());
 			var usedLeft = new java.util.HashSet<String>();
 			var usedRight = new java.util.HashSet<String>();
@@ -126,9 +128,11 @@ record ModelJoin(Table main, Table related, Definition definition, List<Table> o
 
 	void requireUnique(Map<String, Object> params, boolean scoped) {
 		var links = arms();
+		var checked = new java.util.HashSet<Map.Entry<Table,List<String>>>();
 		for (int i = 0; i < links.size(); i++) {
 			var related = side(i);
 			var keys = links.get(i).pairs().stream().map(p -> related.quote(p.rightKey())).toList();
+			if (!checked.add(Map.entry(related,keys))) continue;
 			String sql = "SELECT 1 FROM " + related.name() + " WHERE "
 				+ (scoped ? ScopedView.scope("") : "tenant_id=:tenant")
 				+ " AND " + nonNull(keys) + " GROUP BY " + String.join(",",keys) + " HAVING COUNT(*)>1 LIMIT 1";

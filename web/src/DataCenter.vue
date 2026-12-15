@@ -282,6 +282,7 @@ async function perform(task: () => Promise<void>) {
         : code === 422 ? '关联视图中的匹配键组合有重复值。请先整理为每个键一条记录，再继续。'
         : code === 400
           ? '请检查字段名称、类型、授权选项与数据视图。'
+          : code === 429 ? '数据源或计算资源繁忙，请稍后重试。'
           : code === 503
             ? '连接不可用，请核对服务端配置和视图权限。'
             : e instanceof ApiError
@@ -512,6 +513,11 @@ function monitorAction(action: string, minutes?: number) {
   if (!source) return
   const { item, detail } = source
   perform(async () => {
+    if (action==='activity') {
+      const current = await api<ConnectionDetail>('data/manage', { action:'connection', id:item.id, revision:0 })
+      if (sourceDetail.value===source) source.detail.monitor.pool = current.monitor.pool
+      return
+    }
     await api('data/manage', { action, id:item.id, revision:item.revision, version:detail.monitor.watch.revision, minutes })
     const fresh = await api<ConnectionDetail>('data/manage', { action:'connection', id:item.id, revision:0 })
     const next = await api<Directory>('data')

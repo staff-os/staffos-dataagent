@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type { ConnectionDetail } from '../data'
+import PoolActivity from './PoolActivity.vue'
 
 const props = defineProps<{ monitor: ConnectionDetail['monitor'] }>()
 const emit = defineEmits<{ change: [action: string, minutes?: number] }>()
@@ -16,9 +17,7 @@ const stamp = (value: string) => new Date(value).toLocaleString('zh-CN', { hour1
       <b>元数据同步</b>
       <button @click="emit('change','diagnose')">立即同步</button>
     </header>
-    <p v-if="monitor.pool">
-      只读连接池　使用 {{ monitor.pool.active }} / {{ monitor.pool.capacity }}　空闲 {{ monitor.pool.idle }}　等待 {{ monitor.pool.waiting }}
-    </p>
+    <PoolActivity v-if="monitor.pool" :pool="monitor.pool" @refresh="emit('change','activity')" />
     <p v-if="plan.synced">上次成功 {{ stamp(plan.synced) }} · {{ Object.keys(plan.latest).length }} 个字段</p>
     <p v-else>首次成功同步后，将以当前字段作为比较基准。</p>
     <div class="schedule">

@@ -6,7 +6,7 @@ import type { Definition } from '../data'
 const props = defineProps<{ id:string; version:number; model:Definition }>()
 const emit = defineEmits<{ revoked:[] }>()
 const modes = {SOURCE:'单表直查',DATABASE:'同库关联',CROSS:'跨源关联',PREPARE:'清洗后筛选'}
-type Stage = { input:string; rows:number; columns:number; bytes:number; millis:number }
+type Stage = { input:string; rows:number; columns:number; bytes:number; millis:number; roles:number }
 type Report = {
   strategy:keyof typeof modes; ranges:{start:string;end:string}[]; pushed:string[]; residual:string[]
   stages:Stage[]; selected:number; available:number; rows:number; elapsedMillis:number; countMillis:number
@@ -107,7 +107,7 @@ async function run(){
         <table>
           <thead><tr><th>步骤</th><th>读入行数</th><th>列数</th><th>估算大小</th><th>耗时</th></tr></thead>
           <tbody><tr v-for="s in report.stages" :key="s.input">
-            <td>{{source(s.input)}}</td><td>{{count(s.rows)}}</td><td>{{s.columns}}</td><td>{{s.input==='prepare'?'—':weight(s.bytes)}}</td>
+            <td>{{source(s.input)}}<small v-if="s.roles>1">一次读取供 {{s.roles}} 个关联使用</small></td><td>{{count(s.rows)}}</td><td>{{s.columns}}</td><td>{{s.input==='prepare'?'—':weight(s.bytes)}}</td>
             <td><div class="bar" :style="{backgroundSize:Math.min(100,100*s.millis/Math.max(1,report.elapsedMillis))+'% 100%'}">{{count(s.millis)}} ms</div></td>
           </tr></tbody>
         </table>
