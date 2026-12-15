@@ -4,6 +4,7 @@ import VersionGate from './catalog/VersionGate.vue'
 import ModelPreflight from './catalog/ModelPreflight.vue'
 import ServiceDesk from './catalog/ServiceDesk.vue'
 import SourceBrowser from './catalog/SourceBrowser.vue'
+import FileIntake from './catalog/FileIntake.vue'
 import SourceIntake from './catalog/SourceIntake.vue'
 import PrepareEditor from './catalog/PrepareEditor.vue'
 import {blankPlan, inputFields, modelWithPlan, stepLabel} from './catalog/prepare'
@@ -82,10 +83,6 @@ const directComplete = computed(() => {
     && (engine.value !== 'POSTGRESQL' || !!settings.schema.trim())
     && (!!id.value || !!directPassword.value)
 })
-const upload = ref<File>()
-const uploadRegion = ref('')
-const uploadChannel = ref('')
-const uploadSheet = ref(1)
 const source = ref('')
 const view = ref('')
 const fields = ref<Field[]>([])
@@ -317,10 +314,6 @@ function edit(item?: Asset<Source> | Asset<Dataset> | Asset<Policy>, start?: Mod
     connectionMode.value = (body ? body.binding.startsWith('direct_') : d.canDirectConnect) ? 'direct' : 'registered'
     resetDirect()
     binding.value = body?.binding ?? bindingOptions.value[0]?.key ?? ''
-    upload.value = undefined
-    uploadRegion.value = ''
-    uploadChannel.value = ''
-    uploadSheet.value = 1
     if (item && connectionMode.value === 'direct') perform(async () => {
       const saved = await api<ConnectionDetail>('data/manage', { action: 'connection', id: item.id, revision: 0 })
       if (saved.direct) {
@@ -365,8 +358,6 @@ function edit(item?: Asset<Source> | Asset<Dataset> | Asset<Policy>, start?: Mod
 function changeEngine() {
   const available = bindingOptions.value.find((b) => b.key !== 'ledger')
   binding.value = available?.key ?? ''
-  upload.value = undefined
-  uploadSheet.value = 1
   resetDirect()
   status.value = error.value = ''
 }
@@ -376,26 +367,6 @@ function resetDirect() {
     schema: engine.value === 'POSTGRESQL' ? 'public' : '', username: '', tls: false, views: [],
   }
   directViewNames.value = directPassword.value = ''
-}
-function chooseFile(event: Event) {
-  upload.value = (event.target as HTMLInputElement).files?.[0]
-}
-function importFile() {
-  const file = upload.value
-  if (!file || !uploadRegion.value || !uploadChannel.value) return
-  perform(async () => {
-    const body = new FormData()
-    body.set('file', file)
-    body.set('name', name.value.trim())
-    body.set('engine', engine.value)
-    body.set('region', uploadRegion.value)
-    body.set('channel', uploadChannel.value)
-    body.set('sheet', String(fileEngine.value && engine.value === 'EXCEL' ? uploadSheet.value : 1))
-    const saved = await api<Asset<Source>>('data/import', body)
-    close()
-    await refresh()
-    status.value = `已导入「${saved.body.name}」，可从授权视图进入建模。`
-  })
 }
 function changeSource() {
   view.value = views.value[0] ?? ''
@@ -917,22 +888,8 @@ perform(refresh).then(() => {
               </select>
             </label>
             <template v-if="!id && fileEngine">
-              <template v-if="directory.canImport">
-                <label>选择文件<input type="file" :accept="engine === 'EXCEL' ? '.xlsx' : '.csv'" @change="chooseFile" /></label>
-                <label v-if="engine === 'EXCEL'">工作表序号<input type="number" v-model.number="uploadSheet" min="1" /></label>
-                <label>数据区域<select v-model="uploadRegion">
-                  <option value="">选择区域</option>
-                  <option v-for="entry in directory.importScope.regions" :key="entry">{{ entry }}</option>
-                </select></label>
-                <label>数据渠道<select v-model="uploadChannel">
-                  <option value="">选择渠道</option>
-                  <option v-for="entry in directory.importScope.channels" :key="entry">{{ entry }}</option>
-                </select></label>
-                <p>文件首行为字段名，最大 2 MB。整份文件归入所选区域与渠道。</p>
-                <div class="actions">
-                  <button class="primary" :disabled="!upload || !name.trim() || !uploadRegion || !uploadChannel || !Number.isInteger(uploadSheet) || uploadSheet < 1" @click="importFile">导入并保存</button>
-                </div>
-              </template>
+              <FileIntake v-if="directory.canImport" :key="engine" :engine="engine" :name="name"
+                :scope="directory.importScope" @pending="busy = $event" @done="connectionDone" @revoked="revoked" />
               <p v-else>当前账号或部署未启用文件导入。</p>
             </template>
             <template v-else>

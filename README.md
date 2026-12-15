@@ -1,6 +1,6 @@
 # StaffOS DataAgent
 
-StaffOS 商业智能子产品 1.28，产品键 `analytics`。支持[智能报告与订阅](docs/analytics/reports.md)、[项目空间与作品协作](docs/analytics/spaces.md)、[仪表板与自助分析](docs/analytics/boards.md)、[多轮智能问数](docs/analytics/dialog.md)、[指标中心与通用查询](docs/analytics/metrics.md)、[数据中心与独立元数据库](docs/analytics/data-center.md)。数据中心支持 Excel、CSV 文件，以及 MySQL、PostgreSQL、Hive、ClickHouse 只读视图。默认 Compose 只在本机提供 H2 演示。
+StaffOS 商业智能子产品 1.29，产品键 `analytics`。支持[智能报告与订阅](docs/analytics/reports.md)、[项目空间与作品协作](docs/analytics/spaces.md)、[仪表板与自助分析](docs/analytics/boards.md)、[多轮智能问数](docs/analytics/dialog.md)、[指标中心与通用查询](docs/analytics/metrics.md)、[数据中心与独立元数据库](docs/analytics/data-center.md)。数据中心支持 [Excel、CSV 预检与按列导入](docs/analytics/data-center.md#文件导入预检)，以及 MySQL、PostgreSQL、Hive、ClickHouse 只读视图。默认 Compose 只在本机提供 H2 演示。
 
 从「数据接入与建模」进入[数据连接巡检、可视化关联和字段血缘](docs/analytics/data-center.md#数据连接巡检与字段同步)。支持外部 PostgreSQL 和 MySQL 的只读连接池、字段变化确认、个人快照的日期窗口增量刷新、[跨源执行诊断](docs/analytics/data-center.md#执行诊断与跨源读取)，以及[全量质量试跑、异常批次拦截与修复重跑](docs/analytics/data-center.md#全量质量试跑与异常批次处理)。
 

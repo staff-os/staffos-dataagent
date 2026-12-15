@@ -319,11 +319,11 @@ def verify_center(call, slow_test, sql):
 
 
 def verify_file_connection(call, sql, origin):
-    def form(region="华东", content="金额,日期\n42,2026-12-09"):
+    def form(region="华东", content="金额,日期\n42,2026-12-09", **options):
         boundary = "--dataagent-source-fixture"
         parts = [
             f'{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'
-            for key, value in dict(name="CSV 验收", engine="CSV", region=region, channel="线上").items()
+            for key, value in dict(name="CSV 验收", engine="CSV", region=region, channel="线上", **options).items()
         ]
         parts.append(f'{boundary}\r\nContent-Disposition: form-data; name="file"; filename="orders.csv"\r\n'
                      f"Content-Type: text/csv\r\n\r\n{content}\n\r\n")
@@ -334,6 +334,40 @@ def verify_file_connection(call, sql, origin):
     assert not call("data", sid="reviewer")["canImport"]
     call("data/import", form(), "reviewer", 403)
     call("data/import", form("未知区域"), "manager", 403)
+    before = {item["id"] for item in call("data", sid="manager")["sources"]}
+    csv = "销售详情\n商品号,地区标注,金额\n001,华北,12.50\n\n002,华东,44"
+    def submit(content=csv, status=200, action="preview", **options):
+        return call("data/import", form(content=content, action=action, header=2, **options), "manager", status)
+
+    pre = submit()
+    assert pre["rows"] == 2 and pre["proof"] and [r["row"] for r in pre["samples"]] == [3, 5]
+    assert pre["columns"][2]["counts"]["numbers"] == 2
+    assert pre["samples"][0]["cells"][0] == "001"
+    bad = submit("说明\n品名,品名\n1,2")
+    assert not bad.get("proof") and bad["issues"][0]["row"] == 2 and bad["issues"][0]["column"] == 2
+    call("data/import", form(tenant=1, action="preview"), "manager", 400)
+    call("data/import", form(header=1), "manager", 400)
+    call("data/import", form(action="confirm"), "manager", 400)
+    submit(layout='[{"key":"col_1","kind":"TEXT","include":true,"name":"任意","sql":"x"}]', status=400)
+    layout = [field["choice"] for field in pre["columns"]]
+    layout[0]["kind"] = "NUMBER"
+    invalid = submit(layout=json.dumps(layout))
+    assert invalid["errors"] == 2 and invalid["issues"][1]["row"] == 5 and not invalid.get("proof")
+    layout[0]["kind"] = "TEXT"
+    layout[1]["include"] = False
+    layout[2]["name"] = "交易金额"
+    choices = json.dumps(layout, ensure_ascii=False)
+    submit(action="confirm", layout=choices, proof=pre["proof"], status=409)
+    checked = submit(layout=choices)
+    assert {item["id"] for item in call("data", sid="manager")["sources"]} == before
+    accept = dict(action="confirm", layout=choices, proof=checked["proof"])
+    submit(csv.replace("44", "55"), status=409, **accept)
+    saved = submit(**accept)
+    submit(status=409, **accept)
+    columns = call("data/manage", dict(action="inspect", id=saved["id"], revision=0, view="imported"), "manager")
+    assert {f["key"]: f["name"] for f in columns if f["key"].startswith("col_")} == {"col_1":"商品号", "col_3":"交易金额"}, columns
+    call("data/manage", dict(action="deleteSource", id=saved["id"], revision=1), "manager")
+    print("文件预检通过，未写入预览、行号、隐藏列、列名与文件篡改拦截、重复确认及旧接口均已检查")
     source = call("data/import", form(), "manager")
     fields = call("data/manage", dict(action="inspect", id=source["id"], revision=0, view="imported"), "manager")
     assert any(field["name"] == "金额" and field["role"] == "MEASURE" for field in fields)

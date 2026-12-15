@@ -14,6 +14,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
+import org.springframework.web.multipart.MultipartHttpServletRequest;
 
 import io.staffos.dataagent.StaffAccess.Actor;
 import io.staffos.dataagent.StaffAccess.Policy;
@@ -32,8 +33,9 @@ class DataController {
 	private final Datasets datasets;
 	private final Warehouse warehouse;
 	private final FileSources files;
+	private final FileIntake fileIntake;
 
-	DataController(Metadata meta, StaffAccess access, Datasets datasets, Warehouse warehouse, FileSources files, RefreshPlans plans, SourceInventory inventory, ServiceSchedules schedules, ServiceIdentity identity, SourceIntake intake, Credentials credentials, ModelRevisions revisions) {
+	DataController(Metadata meta, StaffAccess access, Datasets datasets, Warehouse warehouse, FileSources files, FileIntake fileIntake, RefreshPlans plans, SourceInventory inventory, ServiceSchedules schedules, ServiceIdentity identity, SourceIntake intake, Credentials credentials, ModelRevisions revisions) {
 		this.revisions = revisions;
 		this.intake = intake;
 		this.credentials = credentials;
@@ -46,6 +48,7 @@ class DataController {
 		this.datasets = datasets;
 		this.warehouse = warehouse;
 		this.files = files;
+		this.fileIntake = fileIntake;
 	}
 
 	record Selection(String id, int version) {
@@ -108,25 +111,16 @@ class DataController {
 	@PostMapping(value = "/data/import", consumes = "multipart/form-data")
 	Object upload(@RequestParam("file") MultipartFile file, @RequestParam("name") String name, @RequestParam("engine") Warehouse.Engine engine,
 		@RequestParam("region") String region, @RequestParam("channel") String channel, @RequestParam(name = "sheet", defaultValue = "1") int sheet,
-		HttpServletRequest request) throws IOException {
+		@RequestParam(name = "header", required = false) Integer header, @RequestParam(name = "action", required = false) String action,
+		@RequestParam(name = "layout", required = false) String layout, @RequestParam(name = "proof", required = false) String proof,
+		MultipartHttpServletRequest request) throws IOException {
 		var actor = access.actor(request);
-		actor.require("data:read");
-		actor.manage("data:manage");
-		actor.require("data:import");
-		if (!Datasets.label(name) || file.getSize() > FileSources.MAX_BYTES) throw SalesPlan.invalid();
-		try (var input = file.getInputStream()) {
-			var staged = files.stage(actor, engine, file.getOriginalFilename(), input, sheet, region, channel);
-			try {
-				return meta.atomic(() -> {
-					var source = datasets.registerFile(actor, staged, name);
-					confirm(request, actor);
-					return source;
-				});
-			} catch (RuntimeException e) {
-				files.discard(staged.key());
-				throw e;
-			}
-		}
+		var keys = List.of("name", "engine", "region", "channel", "sheet", "header", "action", "layout", "proof");
+		if (request.getMultiFileMap().size() != 1 || request.getFiles("file").size() != 1
+			|| request.getParameterMap().entrySet().stream().anyMatch(p -> !keys.contains(p.getKey()) || p.getValue().length != 1))
+			throw SalesPlan.invalid();
+		var options = new FileIntake.Options(name, engine, region, channel, sheet, header, action, layout, proof);
+		return fileIntake.execute(actor, options, file, () -> confirm(request, actor));
 	}
 
 	@PostMapping("/data/accelerate")
