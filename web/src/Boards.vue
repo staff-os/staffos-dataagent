@@ -254,7 +254,7 @@ perform(() => load(props.initial))
       {{ error }} <button v-if="!list" @click="perform(() => load())">重新加载</button>
     </p>
     <p v-if="busy" role="status">正在校验并查询指标…</p>
-    <FreeCanvas v-if="editor && free" :board="editor" :selected="selected" :preview="catalog.actions.includes('board:preview')" @select="selected=$event" @layout="layout" />
+    <FreeCanvas :group-label="groupLabel" v-if="editor && free" :board="editor" :selected="selected" :preview="catalog.actions.includes('board:preview')" @select="selected=$event" @layout="layout" />
     <section v-if="editor" class="design">
       <div class="sheet config">
         <label>仪表板名称<input v-model="editor.title" maxlength="64" /></label>

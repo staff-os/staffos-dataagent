@@ -44,6 +44,13 @@ def verify(url):
             page.get_by_label("分析问题", exact=True).fill(text)
             study_click("提问")
 
+        study_click("拆解业务影响")
+        impact = page.locator(".impact")
+        expect(impact.locator(".summary")).to_contain_text("-20 万元")
+        expect(impact.locator(".evidence")).to_contain_text("华东 / 线上")
+        expect(impact.locator(".evidence")).to_contain_text("100 万元")
+        impact.get_by_label("归因路径").select_option("channel")
+        expect(impact.locator(".evidence")).to_contain_text("线上 / 华东")
         study_click("置顶数据连接")
         expect(page.locator(".side button").first).to_have_text("数据连接")
         study_click("取消置顶数据连接")

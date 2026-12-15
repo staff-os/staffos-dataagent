@@ -7,7 +7,7 @@ import Visual from './Visual.vue'
 import MetricResult from './MetricResult.vue'
 import Pivot from './Pivot.vue'
 
-const props = defineProps<{ board: Board; selected: number; preview: boolean }>()
+const props = defineProps<{ board: Board; selected: number; preview: boolean; groupLabel: (result: Result) => string }>()
 const emit = defineEmits<{ select: [number]; layout: [Box[]] }>()
 const grid = ref<HTMLElement>()
 const message = ref('')
@@ -247,7 +247,7 @@ const label = { x: '横坐标', y: '纵坐标', width: '宽度', height: '高度
                 fmt(results[i].total.value, results[i].metric.spec.unit)
               }}</strong>
               <p v-else-if="!results[i].rows.length">当前条件无数据</p>
-              <Pivot v-else-if="t.chart === 'PIVOT'" :result="results[i]" :label="t.groups.join(' / ')" />
+              <Pivot v-else-if="t.chart === 'PIVOT'" :result="results[i]" :label="groupLabel(results[i])" />
               <MetricResult
                 v-else-if="
                   t.chart === 'TABLE' || (t.chart === 'PIE' && results[i].rows.some((r) => (r.value ?? 0) < 0))
@@ -289,6 +289,8 @@ const label = { x: '横坐标', y: '纵坐标', width: '宽度', height: '高度
   flex-wrap: wrap;
 }
 .bar strong {
+  font-size:18px;
+  margin:0;
   margin-right: auto;
 }
 .hint {
@@ -394,6 +396,7 @@ article small {
   height: 100%;
   color: #627970;
 }
+.placeholder strong {font-size:17px;}
 .placeholder p {
   font-size: 12px;
 }

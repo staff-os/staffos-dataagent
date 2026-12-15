@@ -410,6 +410,23 @@ def verify_studies(call):
     assert result["reconciled"] == -20000000
     assert sum(f["effect"] for f in result["factors"]) == -20000000
     assert [d["contribution"] for d in result["drivers"]] == [125, -25]
+    context = dict(query=q,first="region",batch=result["result"]["batch"])
+    call("studies/attribute", dict(context,batch="old"), "manager",409)
+    call("studies/attribute", dict(context,first="tenant_id"), "manager",400)
+    call("studies/attribute", dict(context,query=dict(q,filters={"region":"华南"})), "manager",403)
+    for metric,change in [("NET@2",-20000000),("PAID@1",-15000000),("REFUND@1",5000000),
+                          ("PAY_AVG@1",3750000),("RETURN_AVG@1",0),("RETURN_RATE@1",6.349206)]:
+        for first in ("region","channel"):
+            detail = call("studies/attribute", dict(context,query=dict(q,metric=metric),first=first), "manager")
+            assert detail["reconciled"] == change, detail
+            assert abs(sum(b["change"] for b in detail["branches"]) + detail["rounding"] - change)<1e-6
+            assert abs(sum(e["amount"] for e in detail["effects"]) + detail["rounding"] - change)<1e-6
+            if change == 0:
+                assert all(b["contribution"] is None for b in detail["branches"])
+            if metric=="NET@2" and first=="region":
+                assert sum(b["change"] for b in detail["branches"] if b["labels"][0]=="华东")==-25000000
+                assert all(b["frozen"]==80000000-b["change"] for b in detail["branches"])
+    print("六种业务口径、双向归因树、批次过期、零差额和替换模拟验证通过")
     grouped = call(
         "studies/run",
         dict(q, groups=["region", "channel"], start=str(end - timedelta(days=7)), end=str(end - timedelta(days=5))),

@@ -10,8 +10,10 @@ class StudyController {
 	private final Studies studies;
 	private final Diagnosis diagnosis;
 	private final Metadata meta;
+	private final Attribution attribution;
 
-	StudyController(StaffAccess access, Studies studies, Diagnosis diagnosis, Metadata meta) {
+	StudyController(StaffAccess access, Studies studies, Diagnosis diagnosis, Metadata meta, Attribution attribution) {
+		this.attribution = attribution;
 		this.access = access;
 		this.studies = studies;
 		this.diagnosis = diagnosis;
@@ -31,6 +33,11 @@ class StudyController {
 	@PostMapping("/studies/run")
 	Diagnosis.Analysis run(@RequestBody Explorer.Query query, HttpServletRequest request) {
 		return access.checked(request, actor -> diagnosis.run(actor, query));
+	}
+
+	@PostMapping("/studies/attribute")
+	Attribution.Report attribute(@RequestBody Attribution.Input input, HttpServletRequest request) {
+		return access.checked(request, actor -> attribution.run(actor, input));
 	}
 
 	@PostMapping("/studies/save")

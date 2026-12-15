@@ -64,7 +64,7 @@ class Fixture(BaseHTTPRequestHandler):
                 "run:submit",
                 "run:read",
                 "run:cancel",
-                "study:read", "study:run", "study:edit",
+                "study:read", "study:run", "study:attribute", "study:edit",
                 "guide:read", "guide:submit", "guide:review", "guide:run", "calendar:read", "calendar:enable", "calendar:call", "task:feedback",
                 "task:read", "task:run", "task:cancel", "request:read", "request:submit", "request:review", "request:reject", "usage:read",
             ]

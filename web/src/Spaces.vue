@@ -79,6 +79,7 @@ function differences(a: Work, b: Work) {
         compare: '对比',
         bounds: '日期与筛选',
         wide: '布局',
+        box: '画布位置、样式或说明',
       }
       const changed = (Object.keys(keys) as (keyof typeof before)[]).filter(
         (k) => JSON.stringify(before[k]) !== JSON.stringify(after[k]),

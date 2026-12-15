@@ -6,6 +6,7 @@ import { label, amount, signed, period, useStudy, type Chart } from './study'
 import QuestionBox from './QuestionBox.vue'
 import QueryBar from './QueryBar.vue'
 import PublishBoard from './PublishBoard.vue'
+import Impact from './Impact.vue'
 import Drivers from './Drivers.vue'
 import MetricResult from '../MetricResult.vue'
 import MetricLineage from '../catalog/MetricLineage.vue'
@@ -357,6 +358,7 @@ function dig(labels: (string | null)[]) {
         </section>
         <Drivers :analysis="report" :next="next" @focus="dig" />
       </div>
+      <Impact v-if="info.actions.includes('study:attribute')" :result="result" @drill="run($event,'LINE')" />
       <label class="trace" v-if="info.actions.includes('task:feedback') && steps[cursor]?.runId">
         这一步有帮助吗？
         <select

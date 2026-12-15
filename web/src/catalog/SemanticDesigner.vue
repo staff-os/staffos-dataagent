@@ -104,6 +104,7 @@ async function generate() {
   </section>
 </template>
 <style scoped>
+article strong {font-size:16px;margin:0}
 .design {
   margin: 16px 0;
 }
