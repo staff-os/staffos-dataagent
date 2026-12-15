@@ -220,7 +220,7 @@ async function ask() {
     emit('run', next, false, reply.result.batch)
     question.value = ''
   } catch (e) {
-    if (e instanceof ApiError && [401, 403].includes(e.status)) emit('denied', e)
+    if (e instanceof ApiError && !e.questionScope && [401, 403].includes(e.status)) emit('denied', e)
     hint.value = e instanceof Error ? e.message : '问数服务暂时不可用，请手动选择条件。'
   } finally {
     loading.value = false

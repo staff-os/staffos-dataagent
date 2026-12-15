@@ -38,7 +38,7 @@ class Dialog {
 	record Feedback(String id, int revision, String rating) {
 	}
 
-	record History(List<Asset<Turn>> recent, boolean rate, boolean model, boolean teach) {
+	record History(List<Asset<Turn>> recent, boolean rate, boolean model, boolean teach, List<String> regions, List<String> channels) {
 	}
 
 	record Reply(Asset<Turn> turn, String clarify, Explorer.Result result, String chart, List<String> suggestions, Vocabulary.Citation citation) {
@@ -51,8 +51,11 @@ class Dialog {
 	private final QuestionPlanner planner;
 	private final Metadata meta;
 	private final Vocabulary vocabulary;
+	private final QuestionScope questions;
 
-	Dialog(Semantics semantics, Datasets datasets, Explorer explorer, DialogModel model, QuestionPlanner planner, Metadata meta, Vocabulary vocabulary) {
+	Dialog(Semantics semantics, Datasets datasets, Explorer explorer, DialogModel model, QuestionPlanner planner, Metadata meta, Vocabulary vocabulary,
+			QuestionScope questions) {
+		this.questions = questions;
 		this.vocabulary = vocabulary;
 		this.semantics = semantics;
 		this.datasets = datasets;
@@ -75,14 +78,14 @@ class Dialog {
 	private static boolean visible(Actor a, Asset<Turn> asset, Set<String> keys) {
 		var t = asset.body();
 		return asset.owner() == a.uid() && keys.contains(t.query().metric())
-			&& (t.intent().region() == null || a.scope().regions().contains(t.intent().region()))
-			&& (t.intent().channel() == null || a.scope().channels().contains(t.intent().channel()));
+			&& (t.intent().region() == null || a.scope().visibleRegions().contains(t.intent().region()))
+			&& (t.intent().channel() == null || a.scope().visibleChannels().contains(t.intent().channel()));
 	}
 
 	History history(Actor a) {
 		var keys = allowed(a);
 		return new History(meta.personal(a, "dialog", Turn.class).stream().filter(t -> visible(a, t, keys)).limit(40).toList(), a.has("run:rate"),
-			planner.enabled(), a.has("guide:read") && a.has("guide:submit"));
+			planner.enabled(), a.has("guide:read") && a.has("guide:submit"), a.scope().visibleRegions(), a.scope().visibleChannels());
 	}
 
 	Asset<Turn> owned(Actor a, String id) {
@@ -152,12 +155,17 @@ class Dialog {
 			for (Release r : metrics.stream().limit(3).toList())
 				suggestions.add((date == null ? "" : "上周") + r.spec().name() + "按" + g + "拆分");
 		}
+		var scope = questions.inspect(req.question(),options.regions(),options.channels());
+		if (scope.ambiguous()) return new Reply(null, "每次可指定一个区域和一个渠道。请改为单选，或按区域、渠道分组查看。", null, null, suggestions, null);
 		var match = vocabulary.lookup(a, req.question().strip(), metrics);
 		if (match.ambiguous()) return new Reply(null, "匹配到多个指标，请改用完整指标名称。", null, null, suggestions, null);
 		var plan = model.plan(a.scope(), match.text(), previous == null ? null : previous.intent(), options);
 		if (plan == null) return new Reply(null, "请明确指标和时间范围，或选择下方示例。", null, null, suggestions, null);
 		if (plan.region() != null && !options.regions().contains(plan.region()) || plan.channel() != null && !options.channels().contains(plan.channel()))
 			throw SalesScope.denied();
+		if (!scope.accepts(previous==null ? null : previous.intent().region(), previous==null ? null : previous.intent().channel(),
+				plan.region(),plan.channel()))
+			return new Reply(null, "识别的范围与问题或上次筛选不一致。请写明区域、渠道，或明确要求全部区域、全部渠道。", null, null, suggestions, null);
 		var metric = metrics.stream().filter(r -> r.spec().name().equals(plan.metric())).findFirst().orElseThrow(SalesScope::denied);
 		if (match.citation() != null && !metric.key().equals(match.citation().metric()))
 			return new Reply(null, "模型理解与已复核知识冲突，请明确指标。", null, null, suggestions, null);

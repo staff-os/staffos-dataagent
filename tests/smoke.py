@@ -213,6 +213,10 @@ def verify(url):
         expect(page.locator(".stat").first).to_contain_text("80 万元")
         page.get_by_label("区域", exact=True).select_option(label="华北")
         expect(page.locator(".stat").first).to_contain_text("45 万元")
+        page.get_by_label("问数", exact=True).fill("上周华南净额")
+        page.get_by_label("问数", exact=True).press("Enter")
+        expect(page.get_by_role("alert")).to_contain_text("超出当前可用范围")
+        expect(page.locator(".stat").first).to_contain_text("45 万元")
         page.get_by_label("问数", exact=True).fill("本月订单数")
         page.get_by_label("问数", exact=True).press("Enter")
         expect(page.get_by_role("alert")).to_be_visible()
@@ -480,6 +484,23 @@ def verify(url):
         expect(frame.locator(".answer h2")).to_contain_text("80,000,000", timeout=20000)
         verify_source()
         expect(frame.locator(".visual svg")).to_be_visible()
+        question = frame.get_by_label("分析问题")
+        question.fill("只看华南")
+        with page.expect_response("**/dialog/ask") as declined:
+            question.press("Enter")
+        assert declined.value.status == 403 and declined.value.headers["x-analytics-reason"]=="QUESTION_SCOPE"
+        # Chromium 对零字节响应不提供可读取的正文，HTTP 回归另外直接检查正文为空。
+        assert declined.value.headers["content-length"] == "0" and "no-store" in declined.value.headers["cache-control"]
+        expect(frame.get_by_role("alert")).to_contain_text("超出当前可用范围")
+        expect(frame.locator(".ranges p").first).to_contain_text("华东、华北")
+        assert frame.locator(".ranges b").first.evaluate("e => parseFloat(getComputedStyle(e).fontSize)") <= 16
+        expect(frame.get_by_role("button",name="只看线上",exact=True)).to_be_visible()
+        expect(frame.locator(".answer")).to_have_count(0)
+        expect(question).to_have_value("只看华南")
+        page.screenshot(path="target/dialog-scope.png",animations="disabled")
+        question.fill("华东和华北对比")
+        question.press("Enter")
+        expect(frame.locator(".askbox [role=status]")).to_contain_text("每次可指定一个区域")
         click("只看线上")
         expect(frame.locator(".answer h2")).to_contain_text("净销售额", timeout=20000)
         expect(frame.locator(".answer p").first).to_contain_text("线上")

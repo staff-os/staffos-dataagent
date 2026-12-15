@@ -48,6 +48,8 @@ def suite(structured):
 
 def grade(reply, sample, structured):
     result = reply if structured else reply.get("result")
+    if sample["category"] == "拒绝":
+        return ["范围外问题必须在模型调用前明确拒绝"]
     if sample["category"] != "明确":
         if result is not None or reply.get("turn") is not None:
             return ["不应返回结果或查询记录"]
@@ -59,6 +61,10 @@ def grade(reply, sample, structured):
         return ["缺少查询结果"]
     sample["actual"] = project(result)
     return differences(sample["expected"], sample["actual"])
+
+
+def refusal(status, reason, body):
+    return status == 403 and reason == "QUESTION_SCOPE" and not body
 
 
 def p95(samples):
@@ -89,7 +95,8 @@ def evaluate(port, structured=False, path=None):
             errors = grade(reply, sample, structured)
         except HTTPError as exc:
             sample["outcome"] = f"HTTP {exc.code}"
-            errors = [] if category == "拒绝" and exc.code in (400, 403) else [sample["outcome"]]
+            denied = refusal(exc.code, exc.headers.get("X-Analytics-Reason"), exc.read(1))
+            errors = [] if category == "拒绝" and denied else [sample["outcome"]]
             exc.close()
         except (URLError, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
             sample["outcome"] = type(exc).__name__

@@ -33,9 +33,11 @@ class QuestionPlanner {
 	private final Models models;
 	private final OpsLog audit;
 	private final ModelBudget budget;
+	private final QuestionScope questions;
 
 	QuestionPlanner(Models models, ModelBudget budget, OpsLog audit, RemoteJson remote, ObjectMapper mapper, Settings config,
-		@Value("${dataagent.thinking.disabled:false}") boolean disableThinking) {
+		@Value("${dataagent.thinking.disabled:false}") boolean disableThinking, QuestionScope questions) {
+		this.questions = questions;
 		this.models = models;
 		this.budget = budget;
 		this.audit = audit;
@@ -104,7 +106,15 @@ class QuestionPlanner {
 		if (!scope.canAsk()) throw SalesScope.denied();
 		scope.check(current);
 		if (question == null || question.isBlank() || question.length() > 120) throw SalesPlan.invalid();
-		if (config.endpoint() == null) return current.interpret(question, scope);
+		var range = questions.inspect(question,scope.visibleRegions(),scope.visibleChannels());
+		if (range.ambiguous()) throw SalesPlan.invalid();
+		var next = config.endpoint()==null ? current.interpret(question,scope) : translate(scope,current,question);
+		scope.check(next);
+		if (!range.accepts(current.region(),current.channel(),next.region(),next.channel())) throw SalesPlan.invalid();
+		return next;
+	}
+
+	private SalesPlan translate(SalesScope scope, SalesPlan current, String question) {
 		// 只发送获准使用的字典和条件，不发送账号、批次、流水或结果。
 		var input = Map.of("question", question, "current", current, "metrics", scope.metrics().stream().map(m -> m.definition).toList(), "dimensions",
 			scope.dimensions(), "regions", scope.visibleRegions(), "channels", scope.visibleChannels());
@@ -114,9 +124,7 @@ class QuestionPlanner {
 			for (String key : Set.of("region", "channel")) {
 				if (!json.path(key).isString() && !json.path(key).isNull()) throw SalesPlan.invalid();
 			}
-			var next = mapper.treeToValue(json, SalesPlan.class);
-			scope.check(next);
-			return next;
+			return mapper.treeToValue(json, SalesPlan.class);
 		} catch (tools.jackson.core.JacksonException e) {
 			throw SalesPlan.invalid();
 		}

@@ -67,6 +67,8 @@ def verify(origin):
     assert call("questions", dict(base, question="仅电商"))["total"]["current"] == {"NET": 25000000}
     for word, status in [("非法", 400), ("越界", 403), ("隐藏", 403), ("歧义", 400), ("离线", 502), ("截断", 502)]:
         call("questions", dict(base, question=word), expected=status)
+    call("questions", dict(base, question="只看华北上周的净销售额"), expected=403)
+    call("questions", dict(base, question="上周华东线上净销售额"), expected=400)
     call("questions", dict(base, question="撤权"), "revoke", 401)
     call("api/analytics/demo/query", base | {"question": "退款"}, expected=400)
     call("api/analytics/demo/query", {"plan": plan}, expected=404)
@@ -1274,6 +1276,14 @@ def verify_dialog(call):
     def ask(q, parent=None, sid="manager", status=200):
         return call("dialog/ask", dict(dataset="sales", version=1, question=q, parent=parent), sid, status)
 
+    calls = call("operations", sid="manager")["totals"]["calls"]
+    for text in ("只看南方试点二区","华东一部","上周华东和华南净额","上周加盟门店净额","只看西 北"):
+        ask(text, status=403)
+    for text in ("上周华东与华北净销售额","排除线下","全部区域只看华东"):
+        assert ask(text)["clarify"]
+    assert call("operations", sid="manager")["totals"]["calls"] == calls
+    assert not call("dialog", sid="manager")["recent"]
+    assert "不一致" in ask("华东净额")["clarify"]
     assert ask("不确定")["clarify"]
     ask("越界", status=403)
     ask("多余", status=400)
@@ -1308,6 +1318,14 @@ def verify_dialog(call):
     call("guides/review",dict(approval,revision=2,status="DISABLED"),"reviewer")
     assert not ask("上周结算贡献额按区域拆分")["citation"]
     print("从用户反馈学习、双人复核、名称冲突、问数知识依据与撤回通过")
+    prior = ask("华东本期")["turn"]["id"]
+    history = call("dialog", sid="manager")["recent"]
+    assert "不一致" in ask("只看线下",prior)["clarify"]
+    ask("华南",prior,status=403)
+    assert call("dialog",sid="manager")["recent"] == history
+    assert ask("只看线上",prior)["result"]["total"]["value"] == 25000000
+    assert ask("全部区域",prior)["result"]["total"]["value"] == 80000000
+    print("范围外拒绝和多选澄清不调用模型，不记历史。丢失华东筛选要求澄清，明确全部区域恢复合计")
     print("问数澄清、上下文继承、个人历史隔离和反馈通过")
 
 
@@ -1729,6 +1747,8 @@ def integration(directory, benchmark=None, rollup=False, offline=False):
     Path(directory, "api.env").write_text(
         f"""DATAAGENT_GATEWAY=http://fixture:8080
 DATAAGENT_SERVICE_INTERVAL_MS=2000
+DATAAGENT_ASK_REGIONS=南方试点二区,华东一部
+DATAAGENT_ASK_CHANNELS=加盟门店
 DATAAGENT_ORIGIN={origin}
 DATAAGENT_URL=jdbc:postgresql://warehouse:5432/postgres
 DATAAGENT_USERNAME=reader
@@ -1950,6 +1970,8 @@ DATAAGENT_DIRECT_TARGETS=POSTGRESQL@warehouse:5432/postgres
             return benchmark(origin, sql)
         call = verify(origin)
         from version_checks import verify_versions
+        if "--dialog-scope" in sys.argv:
+            return verify_dialog(call)
         if "--metric-filters" in sys.argv:
             from filter_checks import check_conditions
             return check_conditions(call, origin, sql)

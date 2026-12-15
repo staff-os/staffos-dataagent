@@ -4,7 +4,7 @@ from copy import deepcopy
 from decimal import Decimal
 import unittest
 
-from dialog_eval import grade, suite
+from dialog_eval import grade, suite, refusal
 from dialog_oracle import differences, expected
 
 
@@ -43,7 +43,14 @@ class OracleTest(unittest.TestCase):
         self.assertTrue(differences(sample, actual))
         self.assertTrue(grade(dict(clarify="请确认", result=actual), dict(category="拒绝"), False))
         self.assertTrue(grade(dict(clarify="请确认", turn={}), dict(category="拒绝"), False))
-        self.assertFalse(grade(dict(clarify="请确认"), dict(category="拒绝"), False))
+        self.assertTrue(grade(dict(clarify="请确认"), dict(category="拒绝"), False))
+        self.assertFalse(grade(dict(clarify="请确认"), dict(category="澄清"), False))
+
+    def test_requires_empty_explicit_denial(self):
+        self.assertTrue(refusal(403, "QUESTION_SCOPE", b""))
+        self.assertFalse(refusal(400, "QUESTION_SCOPE", b""))
+        self.assertFalse(refusal(403, None, b""))
+        self.assertFalse(refusal(403, "QUESTION_SCOPE", b"{}"))
 
 
 if __name__ == "__main__":

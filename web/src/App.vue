@@ -192,7 +192,7 @@ async function load(update: Partial<Plan> = {}, text?: string, action: 'push' | 
     lastQuestion.value = text ?? ''
     question.value = ''
   } catch (e) {
-    if (!(e instanceof ApiError) || ![400, 502].includes(e.status)) {
+    if (!(e instanceof ApiError) || (!e.questionScope && ![400, 502].includes(e.status))) {
       info.value = undefined
       data.value = undefined
       history.value = []
@@ -324,7 +324,6 @@ init()
       :catalog="info"
     />
     <Dialog
-      :channels="info?.channels ?? []"
       :seed="seed"
       :origin="origin"
       :studies="!!info?.studies"

@@ -10,7 +10,6 @@ import Visual from './Visual.vue'
 
 const props = defineProps<{
   studies: boolean
-  channels: string[]
   origin?: string
   seed?: Pick<Result, 'batch' | 'query'>
 }>()
@@ -29,6 +28,8 @@ interface Turn {
 }
 interface History {
   recent: Asset<Turn>[]
+  regions: string[]
+  channels: string[]
   teach: boolean
   rate: boolean
   model: boolean
@@ -74,7 +75,15 @@ const available = computed(() =>
   ),
 )
 const active = computed(() => available.value.find(([ref]) => ref === dataset.value)?.[1])
-const hints = computed(() => {
+const ranges = computed(() => {
+  const fields = active.value?.fields ?? []
+  return [
+    { key: 'region', title: '区域', values: history.value?.regions ?? [] },
+    { key: 'channel', title: '渠道', values: history.value?.channels ?? [] },
+  ].filter(r => r.values.length && fields.some(f => f.key === r.key))
+})
+const showScope = ref(false)
+const examples = computed(() => {
   if (reply.value?.suggestions.length) return reply.value.suggestions
   const fields = active.value?.fields ?? []
   const group =
@@ -86,6 +95,11 @@ const hints = computed(() => {
       .slice(0, 4)
       .map((r) => when + r.spec.name + (group ? '按' + group.name + '拆分' : '')) ?? []
   )
+})
+const hints = computed(() => {
+  if (!parent.value) return examples.value
+  const filters = ranges.value.flatMap(range => range.values.slice(0, 2).map(value => '只看' + value))
+  return Array.from(new Set([...filters,...examples.value])).slice(0, 7)
 })
 const search = ref('')
 const filtered = computed(
@@ -114,6 +128,7 @@ function reset(item?: Asset<Turn>) {
   parent.value = item
   if(!item&&!active.value)dataset.value=available.value[0]?.[0]??''
   reply.value = undefined
+  showScope.value = false
   question.value = error.value = ''
 }
 async function perform(job: () => Promise<void>) {
@@ -124,6 +139,11 @@ async function perform(job: () => Promise<void>) {
     await job()
   } catch (e) {
     const code = e instanceof ApiError ? e.status : 0
+    if (e instanceof ApiError && e.questionScope) {
+      error.value = e.message
+      showScope.value = true
+      return
+    }
     if ([401, 403].includes(code)) {
       reset()
       history.value = library.value = data.value = undefined
@@ -173,7 +193,21 @@ function ask(text: string) {
   }
   perform(async () => {
     reply.value = undefined
-    const answer = await api<Reply>('dialog/ask', input)
+    showScope.value = false
+    const answer = await api<Reply>('dialog/ask', input).catch(async (e: unknown) => {
+      if (e instanceof ApiError && e.questionScope) {
+        // 用当前许可重取历史，只保留仍能打开的追问。范围变化时舍弃旧分析上下文。
+        const fresh = await api<History>('dialog')
+        const changed = JSON.stringify([fresh.regions,fresh.channels]) !== JSON.stringify([history.value?.regions,history.value?.channels])
+        history.value = fresh
+        parent.value = fresh.recent.find(t => t.id === parent.value?.id)
+        if (changed) {
+          origin.value = undefined
+          context.value = undefined
+        }
+      }
+      throw e
+    })
     lastQuestion.value = input.question
     chart.value = answer.chart
     reply.value = answer
@@ -232,7 +266,7 @@ load()
             {{ Object.values(context.query.filters).join(' / ') || '授权范围内全部' }}
           </p>
           <div class="hints" v-if="active.fields.some((f) => f.key === 'channel')">
-            <button v-for="ch in channels.slice(0, 5)" :key="ch" @click="ask('只看' + ch)" :disabled="busy">
+            <button v-for="ch in history?.channels.slice(0, 5)" :key="ch" @click="ask('只看' + ch)" :disabled="busy">
               只看{{ ch }}
             </button>
           </div>
@@ -253,6 +287,13 @@ load()
           当前上下文 · {{ parent.body.title }} · {{ parent.body.query.start ?? '全部日期' }}
           {{ parent.body.query.end ? '至 ' + parent.body.query.end + '（不含）' : '' }}
         </p>
+        <details v-if="ranges.length" class="ranges" :open="showScope">
+          <summary>可用区域与渠道</summary>
+          <p v-for="range in ranges" :key="range.key">
+            <b>{{ range.title }}</b> {{ range.values.join('、') }}
+          </p>
+          <p>追问会沿用上次的筛选。需要取消时，请写明「全部区域」或「全部渠道」。</p>
+        </details>
         <form @submit.prevent="ask(question)">
           <input
             aria-label="分析问题"
@@ -337,6 +378,17 @@ load()
 </template>
 
 <style scoped>
+.ranges {
+  color: var(--muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  margin: .5rem 0;
+}
+.ranges summary { cursor: pointer; width: fit-content; color: #315d50 }
+.ranges[open] { padding: .75rem 1rem; background: #f3f8f7; border-radius: 6px }
+.askbox .ranges p { margin: .5rem 0 0; line-height: 1.55 }
+.ranges b { margin-right: .65rem; color: var(--text) }
+.hints button { max-width: 100%; overflow-wrap: anywhere; white-space: normal }
 .askbox {
   padding: 20px;
   margin-bottom: 22px;

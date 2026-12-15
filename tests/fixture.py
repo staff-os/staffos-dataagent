@@ -124,6 +124,10 @@ class Fixture(BaseHTTPRequestHandler):
             )
             if question == "只看线上":
                 plan.update(channel="线上", period="KEEP")
+            elif question == "华东本期":
+                plan["region"] = "华东"
+            elif question == "全部区域" or question == "只看线下":
+                plan.update(region=None,channel="线下" if question == "只看线下" else plan["channel"])
             elif question == "不确定":
                 plan = {"clarify": True}
             elif question == "越界":

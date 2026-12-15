@@ -85,8 +85,8 @@ const messages: Record<number, string> = {
   503: '身份或数据服务暂时不可用，请稍后重试。',
 }
 export class ApiError extends Error {
-  constructor(public status: number) {
-    super(messages[status] ?? '查询失败，请稍后重试。')
+  constructor(public status: number, public questionScope = false) {
+    super(questionScope ? '问题中的区域或渠道超出当前可用范围。请修改后重试，本次没有取数。' : messages[status] ?? '查询失败，请稍后重试。')
   }
 }
 export function submissionId() {
@@ -115,7 +115,9 @@ export async function api<T>(path: string, body?: object): Promise<T> {
     window.dispatchEvent(new Event('analytics-expired'))
     notifyPortal('SESSION_EXPIRED', { reason: 'session_expired' })
   }
-  if (!response.ok) throw new ApiError(response.status)
+  if (!response.ok)
+    throw new ApiError(response.status, response.status === 403 &&
+      (path === 'questions' || path === 'dialog/ask') && response.headers.get('X-Analytics-Reason') === 'QUESTION_SCOPE')
   return response.json()
 }
 export const catalog = (workspace = false) => api<Catalog>(workspace ? 'catalog?workspace=true' : 'catalog')
