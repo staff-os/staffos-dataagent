@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import ModelVersions from './ModelVersions.vue'
+import ModelMap from './ModelMap.vue'
 import Acceleration from './Acceleration.vue'
 import { computed, ref } from 'vue'
 import { api, ApiError } from '../sales'
@@ -61,6 +62,8 @@ async function inspect() {
         <small>扩展明细授权</small><b>{{ related.policies.length }} 条策略</b>
       </div>
     </div>
+    <ModelMap v-if="directory.canManage || directory.canPublish" :key="item.id+'@'+item.body.version"
+      :directory="directory" :model="definition" :library="library" :id="item.id" :version="item.body.version" />
     <ModelVersions :item="item" :directory="directory" @restore="emit('restore',$event)" @preview="emit('preview',$event)" />
     <Acceleration v-if="directory.canAccelerate && definition.source !== 'ledger'" :key="item.id+'@'+item.body.version" :id="item.id" :version="item.body.version" />
     <div class="quality-tools">

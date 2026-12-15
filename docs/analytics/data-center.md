@@ -120,3 +120,9 @@ python3 tests/jdbc_source_probe.py CLICKHOUSE target/staffos-dataagent.jar targe
 - 授权的 PostgreSQL、MySQL 外部连接按完整配置独立使用只读 HikariCP，单池上限 4，最多 16 个池。借用最多等待 5 秒，空闲池约 5 分钟回收。详情显示本实例使用、空闲与排队数。测试直连配置绕过池。内置库使用原池，Hive、ClickHouse 与文件维持各自驱动的生命周期。
 - 参考 [Quick BI AIPro](https://help.aliyun.com/zh/quick-bi/user-guide/quick-bi-aipro-overview) 和 QwenPaw-Data 的 datasource_service.py 中已存连接测试、元数据列表与安全配置返回。保留本产品的视图白名单与租户规则。
 - 自动回归覆盖定时触发、基准确认与并发冲突。隔离 PostgreSQL 额外执行列改名、撤销授权、恢复并检查告警消退。浏览器覆盖自动和手动切换。
+
+## 可视化多表建模与字段血缘
+
+参考 [Quick BI 数据建模](https://help.aliyun.com/zh/quick-bi/user-guide/overview-of-data-modeling-1)。在模型编辑页选好主表和关联视图后，拖动主表字段至第一张维表的同类型字段，键盘也可依次选择。连接线标示匹配条件，联动原有表单。其余三张维表通过「跨源模型」选择匹配键和输出字段，图中各边可独立切换左关联、内关联。修改条件后需重新预览。仍由服务端检查来源、字段类型、维表唯一性和行列权限。仅支持既有主表向外连接的结构，不支持循环关联或任意 SQL。
+
+编辑时选择「追踪输出字段」核对来源连接、视图与原始列名。已发布模型的管理或复核人员还可追踪当前可见指标的计算、筛选和公式依赖。只使用已获授权的版本，展示上限为 50 条路径。普通读者不额外获得原始关系信息。浏览器用例实际导入两个 CSV，从两条主表记录和一条维表记录验证左关联、内关联，并核对关联字段别名。

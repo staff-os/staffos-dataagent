@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import ModelPreflight from './catalog/ModelPreflight.vue'
 import SourceMonitor from './catalog/SourceMonitor.vue'
 import ConnectionHealth from './catalog/ConnectionHealth.vue'
+import ModelMap from './catalog/ModelMap.vue'
 import Relations from './catalog/Relations.vue'
 import type { Arm } from './data'
 import DatasetInspector from './catalog/DatasetInspector.vue'
@@ -138,7 +139,20 @@ function family(type: string) {
 }
 function isExtra(key:string){return relation.value.extra?.some(a=>Object.hasOwn(a.outputs,key))}
 const mainFields = computed(() => fields.value.filter((f) => !isExtra(f.key) && !Object.hasOwn(relatedFields.value, f.key)))
-function applyKeys(left:string,right:string){relation.value.leftKey=left;relation.value.rightKey=right}
+function applyKeys(left:string,right:string) {
+  const a = mainFields.value.find(f=>f.key===left)
+  const b = fields.value.find(f=>relatedFields.value[f.key]===right)
+  const compatible = a && b && (relation.value.source ? family(a.type) && family(a.type)===family(b.type) : a.type===b.type)
+  error.value = compatible ? '' : '两侧字段类型不兼容，请重新选择。'
+  if (compatible) {
+    relation.value.leftKey=left
+    relation.value.rightKey=right
+  }
+}
+function setJoinKind(index:number, kind:Relation['kind']) {
+  const edge = index === 0 ? relation.value : relation.value.extra?.[index-1]
+  if (edge) edge.kind=kind
+}
 function addArm(arm:Arm, added:Field[]){
   relation.value.extra=[...(relation.value.extra??[]),arm]
   fields.value.push(...added)
@@ -1011,6 +1025,9 @@ perform(refresh).then(() => {
                 </label>
               </template>
             </template>
+            <ModelMap v-if="relation.view" :model="draft" :directory="directory"
+              :editor="{main:mainFields,related:fields.filter(f=>Object.hasOwn(relatedFields,f.key)),mapping:relatedFields}"
+              @pair="applyKeys" @mode="setJoinKind"/>
             <Relations v-if="relation.source && relation.view" :directory="directory" :draft="draft" :can-preview="directory.canPreview" :main="mainFields" @apply="applyKeys" @add="addArm" @remove="removeArm"/>
             <div class="checks">
               <input v-model="schemaFilter" type="search" placeholder="搜索业务名称或物理字段" /><span
