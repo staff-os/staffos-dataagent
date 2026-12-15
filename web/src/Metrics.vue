@@ -19,6 +19,7 @@ import {
 import SemanticDesigner from './catalog/SemanticDesigner.vue'
 import MetricTrial from './catalog/MetricTrial.vue'
 import MetricAssessment from './catalog/MetricAssessment.vue'
+import WorkUpgrades from './catalog/WorkUpgrades.vue'
 import MetricVersions from './catalog/MetricVersions.vue'
 import FormulaTree from './catalog/FormulaTree.vue'
 import MetricLineage from './catalog/MetricLineage.vue'
@@ -73,6 +74,7 @@ async function cancel() {
 const library = ref<Library>()
 const directory = ref<Directory>()
 const busy = ref(false)
+const upgrading = ref(false)
 const error = ref('')
 const notice = ref('')
 const emit = defineEmits<{ study: [plan: Query,batch?:string|null] }>()
@@ -164,6 +166,7 @@ function formula(s: Spec) {
         (s.filter ? ' · ' + label(s.filter) + ' = ' + (kind[s.equalsValue ?? ''] ?? s.equalsValue) : '')
 }
 function resetAccess() {
+  upgrading.value = false
   clear()
   selected.value = inspected.value = result.value = undefined
   directory.value = library.value = undefined
@@ -318,6 +321,7 @@ perform(load)
         <template v-else
           ><button v-if="scopeDataset" @click="scopeDataset = ''">清除数据集筛选 ×</button
           ><input type="search" placeholder="搜索指标或术语" v-model="filter" />
+          <button v-if="library?.explore" :disabled="busy" @click="upgrading=true">我的作品升级</button>
           <button v-if="suggest && library?.edit && datasets.length" @click="designing=!designing">智能语义</button>
           <button v-if="library?.edit && datasets.length" class="primary" @click="edit()">
             新建指标
@@ -325,6 +329,7 @@ perform(load)
         >
       </div>
     </div>
+    <WorkUpgrades v-if="upgrading && library?.explore" @close="upgrading=false" @revoked="resetAccess"/>
     <SemanticDesigner v-if="!selected && designing && suggest && library?.edit && directory" :models="directory.modelDefinitions" :scope="scopeDataset" @adopt="adopt" @close="designing=false"/>
     <p v-if="error && !editor" role="alert">{{ error }}</p>
     <p v-if="notice" role="status">{{ notice }}</p>

@@ -93,10 +93,19 @@ class Semantics {
 		return actor.steward() && actor.has("metric:" + code) && actor.has("data:manage");
 	}
 
+	record Inventory(Library library, Map<String,Definition> visible, Map<String,Release> history) {}
+
 	Library library(Actor actor) {
+		return inventory(actor).library();
+	}
+
+	// 供作品升级在服务端核对旧引用。历史全集绝不直接返回给界面。
+	Inventory inventory(Actor actor) {
 		actor.require("data:read");
 		actor.require("metric:read");
 		var visible = datasets.authorized(actor);
+		var byKey = new LinkedHashMap<String,Release>();
+		SALES.forEach(r -> byKey.put(r.key(),r));
 		var releases = new ArrayList<Release>();
 		if (visible.containsKey("sales@1")) releases.addAll(SALES);
 		boolean edit = eligible(actor, "edit");
@@ -109,8 +118,6 @@ class Semantics {
 		if (!assets.isEmpty()) {
 			// 目录按租户一次读入，展开多次引用时不再按每条路径访问元数据库。
 			history = meta.list(actor.tenant(), "release", Release.class).stream().map(Asset::body).toList();
-			var byKey = new LinkedHashMap<String,Release>();
-			SALES.forEach(r -> byKey.put(r.key(),r));
 			history.forEach(r -> byKey.put(r.key(),r));
 			blocks = meta.list(actor.tenant(), MetricVersions.BLOCK, MetricVersions.Isolation.class).stream()
 				.collect(java.util.stream.Collectors.toMap(Asset::id,Asset::body));
@@ -129,10 +136,11 @@ class Semantics {
 			}
 		}
 		boolean manage = edit || review;
-		return new Library(releases, manage ? assets : List.of(), manage ? history : List.of(),
+		var library = new Library(releases, manage ? assets : List.of(), manage ? history : List.of(),
 			edit, review, actor.has("explore:run") && actor.scope().canQuery(), datasets.weekEnd(),
 			manage && actor.has("metric:trial") && actor.has("explore:run") && actor.scope().canQuery(),
 			retained,manage ? blocks : Map.of(), manage ? unavailable : Set.of());
+		return new Inventory(library,visible,byKey);
 	}
 
 	private static String ref(Spec spec) {
@@ -181,7 +189,7 @@ class Semantics {
 		versions.check(actor.tenant(),tree.values());
 	}
 
-	private static boolean available(Release root, Map<String,Definition> visible, Map<String,Release> byKey, Set<String> disabled) {
+	static boolean available(Release root, Map<String,Definition> visible, Map<String,Release> byKey, Set<String> disabled) {
 		var definition = visible.get(ref(root.spec()));
 		if (definition == null || !root.equals(byKey.get(root.key()))) return false;
 		Map<String, Release> tree = new LinkedHashMap<>();

@@ -30,7 +30,7 @@ class BoardController {
 		return access.checked(request, actor -> boards.preview(actor, board));
 	}
 
-	@PostMapping("/boards/save")
+	@PostMapping(value="/boards/save", params="!upgrade")
 	Metadata.Asset<Boards.Board> save(@RequestBody Boards.Save save, HttpServletRequest request) {
 		return access.checked(request, actor -> boards.save(actor, save));
 	}

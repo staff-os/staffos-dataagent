@@ -31,7 +31,7 @@ class ContractTest {
 		}
 		var endpoints = new HashSet<String>();
 		for (var type : List.of(SalesController.class, DataController.class, MetricController.class, DialogController.class, BoardController.class,
-			SpaceController.class, ReportController.class, OperationsController.class, StudyController.class, TaskController.class))
+			SpaceController.class, ReportController.class, OperationsController.class, StudyController.class, TaskController.class, WorkUpgradeController.class))
 			for (var method : type.getDeclaredMethods()) {
 				var get = method.getAnnotation(GetMapping.class);
 				var post = method.getAnnotation(PostMapping.class);

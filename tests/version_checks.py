@@ -5,6 +5,52 @@ from playwright.sync_api import expect, sync_playwright
 from sidebar import navigate
 
 
+
+def open_upgrades(driver, origin):
+    browser=driver.chromium.launch()
+    page=browser.new_page(viewport={"width":1460,"height":980})
+    page.context.add_cookies([dict(name="STAFFOS_SID",value="manager",url=origin)])
+    page.goto(origin+"/apps/analytics/")
+    navigate(page,"指标中心")
+    page.get_by_role("button",name="我的作品升级").click()
+    dialog=page.get_by_role("dialog",name="我的作品升级")
+    dialog.get_by_label("作品类型").select_option("BOARD")
+    expect(dialog.get_by_role("heading",name="经营口径冻结复查")).to_be_visible()
+    dialog.get_by_role("button",name="试算新版").click()
+    expect(dialog.locator("dd")).to_have_count(6,timeout=15000)
+    assert dialog.get_by_role("searchbox").bounding_box()["height"] <= 44
+    expect(dialog).to_contain_text("涉及 1 个共享或待审项目")
+    return browser,page,dialog
+
+
+def check_upgrade_ui(origin, confirm):
+    with sync_playwright() as driver:
+        browser,page,dialog=open_upgrades(driver,origin)
+        save=dialog.get_by_role("button",name="确认升级")
+        expect(save).to_be_disabled()
+        if not confirm:
+            expect(dialog.locator("dd").nth(2)).to_have_text("-45,000,000")
+            page.screenshot(path="target/upgrade-delta.png",animations="disabled")
+            page.set_viewport_size({"width":390,"height":844})
+            assert dialog.evaluate("d=>d.scrollWidth<=d.clientWidth+1")
+            dialog.get_by_label("作品类型").select_option("SUBSCRIPTION")
+            expect(save).to_have_count(0)
+            expect(dialog.get_by_text("历史口径报告").first).to_be_visible()
+            page.keyboard.press("Escape")
+            expect(dialog).to_have_count(0)
+        else:
+            expect(dialog.locator("dd")).to_have_text(["—","100,000,000","—","—","90,000,000","—"])
+            dialog.get_by_role("checkbox",name="已核对全部组件",exact=False).check()
+            expect(save).to_be_disabled()
+            dialog.get_by_role("checkbox",name="我会为新版重新提交",exact=False).check()
+            expect(save).to_be_enabled()
+            page.screenshot(path="target/upgrade-confirm.png",animations="disabled")
+            save.click()
+            expect(dialog.get_by_role("status")).to_contain_text("已保存为修订 4",timeout=15000)
+            expect(dialog).to_contain_text("暂无需要升级的作品")
+        browser.close()
+
+
 def verify_versions(call, origin):
     def query(path, body=None, status=200):
         return call(path, body, "manager", status)
@@ -71,6 +117,37 @@ def verify_versions(call, origin):
     assert [r["total"]["value"] for r in query("boards/render", view)]==[100000000,90000000]
     call("metrics/review",isolate,"reviewer",409)
     assert query("explore",original)==total
+    # 旧版本仍可用时，同一条读取同时核对新旧两种口径。
+    path="metrics?upgrades=true"
+    submit_board="boards/save?upgrade=true"
+    submit_study="studies/save?upgrade=true"
+    submit_report="reports/subscribe?upgrade=true"
+    assert {w["kind"] for w in query(path)["items"]}=={"BOARD","SUBSCRIPTION"}
+    assert call(path,sid="reviewer")["items"]==[]
+    query(path+"&page=-1",None,400)
+    trial=dict(id=saved["id"],revision=2,action="trial")
+    query(submit_board,dict(trial,metric="PAID@1"),400)
+    call(submit_board,trial,"reviewer",403)
+    query(submit_board,dict(trial,revision=1),409)
+    comparison=query(submit_board,trial)
+    amounts=comparison["readings"][0]
+    assert [amounts[k] for k in ("original","value","delta")]==["100000000","55000000","-45000000"],amounts
+    query("works",dict(id=saved["id"],revision=2,action="trash"))
+    assert not any(w["kind"]=="BOARD" for w in query(path)["items"])
+    trial["revision"]=view["revision"]=3
+    query(submit_board,trial,403)
+    query("works",dict(id=saved["id"],revision=3,action="recover"))
+    comparison=query(submit_board,trial)
+    project=query("spaces/change",dict(action="save",name="锁定共享测试",members=[],reviewers=[105],revision=0))
+    share=dict(id=project["id"],board=saved["id"])
+    query("spaces/change",dict(share,action="submit",revision=1,version=3))
+    call("spaces/review",dict(share,revision=2,approve=True,note="验证共享修订"),"reviewer")
+    assert any(x["id"]==saved["id"] for x in call("spaces",sid="reviewer")["shared"])
+    query(submit_board,dict(trial,action="apply",proof=comparison["proof"],acknowledgeSharing=True),409)
+    assert query(submit_board,trial)["work"]["projects"]==1
+    report_trial=dict(id=subscription["id"],revision=1,action="trial")
+    old_receipt=query(submit_report,report_trial)["proof"]
+    check_upgrade_ui(origin,False)
     with sync_playwright() as driver:
         browser=driver.chromium.launch()
         page=browser.new_page(viewport={"width":1460,"height":965})
@@ -129,3 +206,43 @@ def verify_versions(call, origin):
     query("explore",original,403)
     query("explore",combined,403)
     print("同名 v1 一亿、v2 五千五百万，旧看板与追问锁版。等量依赖变更拦截，前端隔离级联生效，重发 v3 不解除 v1 隔离")
+    # 隔离的子口径和上层公式都不能用于试算旧值。发布替代公式后，才允许整件升级。
+    assert len(query(path)["items"])==3
+    blocked=next(w for w in query(path)["items"] if w["kind"]=="BOARD")
+    assert not blocked["ready"] and blocked["stopped"]
+    query(submit_board,trial,409)
+    use=dict(report_trial,action="apply",proof=old_receipt)
+    query(submit_report,use,409)
+    republished=publish(dict(name="用流水扣除退款",aliases=[],meaning="新口径扣除退款",unit="分",dataset="sales",
+                         version=1,op="SUBTRACT",left=ident+"@3",right="REFUND@1"),id=parent.split("@")[0],revision=2)
+    assert all(w["ready"] and w["stopped"] for w in query(path)["items"])
+    board_check=query(submit_board,trial)
+    assert all(r.get("original") is None and r.get("delta") is None for r in board_check["readings"])
+    assert [r["value"] for r in board_check["readings"]]==["100000000","90000000"]
+    query(submit_board,dict(trial,action="apply",proof=board_check["proof"]),400)
+    study_trial=dict(id=book["id"],revision=1,action="trial")
+    study_proof=query(submit_study,study_trial)["proof"]
+    query(submit_report,dict(use,proof=study_proof),409)
+    receipt=dict(study_trial,action="apply",proof=study_proof)
+    assert query(submit_study,receipt)["savedRevision"]==2
+    query(submit_study,receipt,409)
+    updated=next(x for x in query("studies")["items"] if x["id"]==book["id"])
+    assert updated["body"]["steps"][0]["query"]==dict(combined,metric=republished+"@2")
+    assert updated["body"]["steps"][0]["batch"]==total["batch"]
+    fresh=query(submit_report,report_trial)
+    query(submit_report,dict(use,proof=fresh["proof"]))
+    updated=next(x for x in query("reports")["subscriptions"] if x["id"]==subscription["id"])
+    assert updated["body"]==dict(subscription["body"],template=dict(template,metric=ident+"@3",filters={}))
+    assert query("reports/run",dict(template=updated["body"]["template"]))["result"]["total"]["value"]==100000000
+    assert len(query(path)["items"])==1
+    check_upgrade_ui(origin,True)
+    assert query(path)["items"]==[]
+    view["revision"]=4
+    assert [r["total"]["value"] for r in query("boards/render",view)]==[100000000,90000000]
+    assert not any(x["id"]==saved["id"] for x in call("spaces",sid="reviewer")["shared"])
+    query(submit_board,dict(trial,action="apply",proof=board_check["proof"],acknowledgeSharing=True),409)
+    query("spaces/change",dict(share,action="submit",revision=3,version=4))
+    call("spaces/review",dict(share,revision=4,approve=True,note="重审新版"),"reviewer")
+    assert [r["total"]["value"] for r in call("boards/render",view,"reviewer")]==[100000000,90000000]
+    query("explore",original,403)
+    print("本人 3 类作品升级完成，旧版未解封。试算差额、回收站、修订、项目审批变更、他人访问及凭证重放均通过")

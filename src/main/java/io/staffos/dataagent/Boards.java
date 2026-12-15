@@ -143,27 +143,7 @@ class Boards {
 		var results = new ArrayList<Explorer.Result>();
 		String batch = null;
 		for (var tile : board.tiles()) {
-			LocalDate end = switch (tile.window()) {
-				case WEEK -> datasets.weekEnd();
-				case MONTH -> datasets.today().withDayOfMonth(1);
-				case FIXED -> tile.bounds().end();
-				case ALL -> null;
-			};
-			LocalDate start = switch (tile.window()) {
-				case FIXED -> tile.bounds().start();
-				case WEEK -> end.minusWeeks(1);
-				case MONTH -> end.minusMonths(1);
-				case ALL -> null;
-			};
-			// 联动只允许收窄组件筛选。冲突时要求先清除联动，避免丢失原分析条件。
-			var merged = new java.util.LinkedHashMap<String, String>();
-			if (tile.bounds() != null) merged.putAll(tile.bounds().filters());
-			for (var entry : filters.entrySet()) {
-				String fixed = merged.putIfAbsent(entry.getKey(), entry.getValue());
-				if (fixed != null && !fixed.equals(entry.getValue())) throw SalesPlan.invalid();
-			}
-			var groups = drill != null && drill == results.size() ? List.of(dimension) : tile.groups();
-			var query = new Query(tile.metric(), groups, merged, tile.time(), start, end, tile.compare());
+			var query = query(tile, filters, drill != null && drill == results.size(), dimension);
 			var result = explorer.run(actor, query);
 			if (result.batch() != null) {
 				if (batch != null && !result.batch().equals(batch)) throw Metadata.conflict();
@@ -172,5 +152,30 @@ class Boards {
 			results.add(result);
 		}
 		return results;
+	}
+
+	// 作品升级和看板渲染使用相同的窗口、固定条件和联动规则。
+	Query query(Tile tile, Map<String,String> filters, boolean drill, String dimension) {
+		LocalDate end = switch (tile.window()) {
+			case WEEK -> datasets.weekEnd();
+			case MONTH -> datasets.today().withDayOfMonth(1);
+			case FIXED -> tile.bounds().end();
+			case ALL -> null;
+		};
+		LocalDate start = switch (tile.window()) {
+			case FIXED -> tile.bounds().start();
+			case WEEK -> end.minusWeeks(1);
+			case MONTH -> end.minusMonths(1);
+			case ALL -> null;
+		};
+		// 联动只允许收窄组件筛选。冲突时要求先清除联动，避免丢失原分析条件。
+		var merged = new java.util.LinkedHashMap<String, String>();
+		if (tile.bounds() != null) merged.putAll(tile.bounds().filters());
+		for (var entry : filters.entrySet()) {
+			String fixed = merged.putIfAbsent(entry.getKey(), entry.getValue());
+			if (fixed != null && !fixed.equals(entry.getValue())) throw SalesPlan.invalid();
+		}
+		var groups = drill ? List.of(dimension) : tile.groups();
+		return new Query(tile.metric(), groups, merged, tile.time(), start, end, tile.compare());
 	}
 }

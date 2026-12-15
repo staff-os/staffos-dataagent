@@ -183,6 +183,22 @@ class Explorer {
 		return new Comparison(values.get(draft.key()), reason.isEmpty() ? values.get(active.key()) : null, reason);
 	}
 
+	// 同一模型版本的新旧口径合并成一次读取。只接受已授权的查询，旧版不可执行时绝不解析它。
+	Comparison compareWork(Actor actor, Query next, Query old, String reason) {
+		var checked = validate(actor,next);
+		var tree = new LinkedHashMap<>(checked.tree());
+		if (old != null) {
+			var original = validate(actor,old);
+			if (!new Query(old.metric(),next.groups(),next.filters(),next.time(),next.start(),next.end(),next.compare()).equals(old)
+				|| !original.definition().equals(checked.definition())) throw Metadata.conflict();
+			tree.putAll(original.tree());
+		}
+		var all = new Checked(checked.metric(),checked.definition(),tree,checked.prior());
+		var results = new LinkedHashMap<String,Result>();
+		var current = executeChecked(actor,next,results,all,false);
+		return new Comparison(current,old == null ? null : results.get(old.metric()),reason);
+	}
+
 	private Result run(Actor actor, Query q, Map<String, Result> components) {
 		return executeChecked(actor, q, components, validate(actor, q), false);
 	}

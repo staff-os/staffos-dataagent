@@ -31,7 +31,7 @@ class MetricController {
 		response.setHeader("Cache-Control", "no-store");
 	}
 
-	@GetMapping("/metrics")
+	@GetMapping(value="/metrics", params="!upgrades")
 	Semantics.Library list(HttpServletRequest request) {
 		return access.checked(request, semantics::library);
 	}

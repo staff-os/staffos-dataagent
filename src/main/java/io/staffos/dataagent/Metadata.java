@@ -129,6 +129,15 @@ class Metadata {
 			tenant, kind, uid);
 	}
 
+	// 按固定次序分页，升级入口也能找回常用列表之外的旧作品。
+	<T> List<Asset<T>> workPage(StaffAccess.Actor actor, String kind, Class<T> type, int offset, int limit) {
+		return jdbc.query("""
+			SELECT asset_id,revision,owner_id,body FROM bi_asset
+			WHERE tenant_id=? AND kind=? AND owner_id=? ORDER BY asset_id LIMIT ? OFFSET ?
+			""", (rs, i) -> new Asset<>(rs.getString("asset_id"), rs.getInt("revision"), rs.getLong("owner_id"),
+				mapper.readValue(rs.getString("body"), type)), actor.tenant(),kind,actor.uid(),limit,offset);
+	}
+
 	<T> List<Asset<T>> list(long tenant, String kind, Class<T> type) {
 		return jdbc.query("SELECT * FROM bi_asset WHERE tenant_id=? AND kind=? ORDER BY changed_at DESC",
 			(rs, i) -> new Asset<>(rs.getString("asset_id"), rs.getInt("revision"), rs.getLong("owner_id"), mapper.readValue(rs.getString("body"), type)),

@@ -47,7 +47,7 @@ class StudyController {
 		return access.checked(request, actor -> attribution.run(actor, input));
 	}
 
-	@PostMapping("/studies/save")
+	@PostMapping(value="/studies/save", params="!upgrade")
 	Metadata.Asset<Studies.Notebook> save(@RequestBody Studies.Edit edit, HttpServletRequest request) {
 		return meta.atomic(() -> access.checked(request, actor -> studies.save(actor, edit)));
 	}

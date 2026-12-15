@@ -30,7 +30,7 @@ class ReportController {
 		return access.checked(request, a -> reports.run(a, input));
 	}
 
-	@PostMapping("/reports/subscribe")
+	@PostMapping(value="/reports/subscribe", params="!upgrade")
 	Object subscribe(@RequestBody Reports.Update update, HttpServletRequest request) {
 		return access.checked(request, a -> reports.subscribe(a, update));
 	}

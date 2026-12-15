@@ -180,14 +180,21 @@ class Reports {
 		if (t == null || !Datasets.label(t.title()) || t.time() == null || t.group() == null || t.cycle() == null || t.threshold() < 1 || t.threshold() > 1000)
 			throw SalesPlan.invalid();
 		if (!allowed(a).contains(t.metric())) throw SalesScope.denied();
+		return describe(t, explorer.run(a, query(t, asOf)));
+	}
+
+	Explorer.Query query(Template t) {
+		return query(t,datasets.today());
+	}
+
+	private Explorer.Query query(Template t, LocalDate asOf) {
 		var end = boundary(t.cycle(), asOf);
 		var start = switch (t.cycle()) {
 			case DAY -> end.minusDays(1);
 			case WEEK -> end.minusWeeks(1);
 			case MONTH -> end.minusMonths(1);
 		};
-		var q = new Explorer.Query(t.metric(), List.of(t.group()), t.filters(), t.time(), start, end, Explorer.Compare.PREVIOUS);
-		return describe(t, explorer.run(a, q));
+		return new Explorer.Query(t.metric(), List.of(t.group()), t.filters(), t.time(), start, end, Explorer.Compare.PREVIOUS);
 	}
 
 	private Report describe(Template t, Explorer.Result result) {
