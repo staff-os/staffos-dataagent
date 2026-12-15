@@ -1,5 +1,6 @@
 """临时 PostgreSQL 的三层口径筛选验证。数据使用授权租户外哨兵行，按明细独立核算。"""
 
+from access_checks import approve_policy
 from playwright.sync_api import expect, sync_playwright
 from sidebar import navigate
 
@@ -89,13 +90,13 @@ def check_conditions(call, origin, sql):
     assert call("explore/verify",plan,"manager")["result"]["total"]["value"]==275
     grant=dict(subject="USER",member=104,enabled=True,regions=["华东"],channels=["线上"],metrics=["NET","PAID","REFUND"],
                dimensions=["REGION","CHANNEL"],datasets=[],modelFields={model+"@1":["region","cents","posted_day","code"]})
-    call("data/access",dict(revision=0,policy=grant),"manager")
+    approve_policy(call, dict(revision=0,policy=grant))
     assert call("explore",plan,"member")["total"]["value"]==140
     limited=dict(grant,modelFields={model+"@1":["region","cents","posted_day"]})
-    call("data/access",dict(revision=1,policy=limited),"manager")
+    approve_policy(call, dict(revision=1,policy=limited))
     call("explore",plan,"member",403)
     assert spec["name"] not in str(call("metrics",sid="member"))
-    call("data/access",dict(revision=2,policy=dict(grant,enabled=False)),"manager")
+    approve_policy(call, dict(revision=2,policy=dict(grant,enabled=False)))
     print("条件块各 2 命中，去重 3 / 6。实时 / 物化 / 直查均 275，撤回仅用于筛选的列后拒绝，等价规则发布被拦截")
 
     with sync_playwright() as driver:

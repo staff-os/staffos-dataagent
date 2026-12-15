@@ -41,13 +41,12 @@ import {
   type JoinPreview,
   type ModelImpact,
   type ModelStart,
-  type Policy,
   type Preview,
   type Relation,
 } from './data'
 
-const props = defineProps<{ section: string; ticket?:{id:string;owner:number;revision:number}; metrics: boolean; modelStart?: ModelStart }>()
-const emit = defineEmits<{ reviewed:[]; metrics: [id: string]; createModel: [input: ModelStart] }>()
+const props = defineProps<{ section: string; metrics: boolean; modelStart?: ModelStart }>()
+const emit = defineEmits<{ metrics: [id: string]; createModel: [input: ModelStart] }>()
 const library = ref<Library>()
 const active = ref('')
 const state = ref('')
@@ -58,8 +57,7 @@ const revoked = () => {
   error.value = '权限已变化，请刷新获取当前范围。'
 }
 const sources = computed(() => props.section === 'sources')
-const access = computed(() => props.section === 'access')
-const title = computed(() => (sources.value ? '数据连接' : access.value ? '数据权限' : '数据模型'))
+const title = computed(() => (sources.value ? '数据连接' : '数据模型'))
 const directory = ref<Directory>()
 const busy = ref(false)
 const status = ref('')
@@ -95,8 +93,6 @@ const relation = ref<Relation>({ view: '', leftKey: '', rightKey: '', kind: 'LEF
 const relatedFields = ref<Record<string, string>>({})
 const joinPreview = ref<JoinPreview>()
 const keyword = ref('')
-const policy = ref<Policy>()
-const candidates = computed(() => directory.value?.versions ?? [])
 const sourceDetail = ref<{ item: Asset<Source>; detail: ConnectionDetail }>()
 const chosenView = ref('')
 const sourceFields = ref<Field[]>()
@@ -105,21 +101,7 @@ const checkFilter = ref('')
 const reviewing = ref<Asset<Dataset>>()
 const reviewImpact = ref<ModelImpact>()
 const versionToRetire = ref('')
-const allowed = computed(() =>
-  sources.value
-    ? directory.value?.canManage
-    : access.value
-      ? directory.value?.canAuthorize
-      : directory.value?.canManage,
-)
-const columns = { regions: '区域', channels: '渠道', dimensions: '分组与筛选', metrics: '金额指标' }
-const labels: Record<string, string> = {
-  NET: '净销售额',
-  PAID: '实收金额',
-  REFUND: '退款金额',
-  REGION: '区域',
-  CHANNEL: '渠道',
-}
+const allowed = computed(() => directory.value?.canManage)
 const connection = (key: string) => directory.value?.bindings.find((b) => b.key === key)
 const fileEngine = computed(() => ['EXCEL', 'CSV'].includes(engine.value))
 const bindingOptions = computed(() => directory.value?.bindings.filter((b) => b.engine === engine.value && !b.key.startsWith('direct_')) ?? [])
@@ -210,7 +192,7 @@ const rawDraft = computed<Definition>(() => ({
     : undefined,
 }))
 const draft=computed(()=>modelWithPlan(rawDraft.value,plan.value))
-const editingModel=computed(()=>!sources.value && !access.value && !preview.value && !reviewing.value)
+const editingModel=computed(()=>!sources.value && !preview.value && !reviewing.value)
 const drawer=ref<HTMLFormElement>()
 function goTo(target:'base'|'columns'|'prepare'|'review') {
   const section=drawer.value?.querySelector<HTMLElement>('.model-'+target)
@@ -243,18 +225,6 @@ const dateLabel = (value: string) => new Date(value).toLocaleString('zh-CN', { h
 const reviewChanges = computed(() => reviewing.value?.body.draft
   ? fieldChanges(reviewing.value.body.published, reviewing.value.body.draft) : [])
 const retireVersions = computed(() => reviewing.value ? directory.value?.retirable[reviewing.value.id] ?? [] : [])
-const policyCount = computed(() => directory.value?.policies.filter((p) => p.body.enabled).length ?? 0)
-const badPolicy = computed(
-  () =>
-    policy.value?.enabled &&
-    (Object.keys(columns) as (keyof typeof columns)[]).some((k) => !policy.value![k].length),
-)
-function toggleField(ref: string, field: string) {
-  const fields = policy.value?.modelFields
-  if (!fields) return
-  const selected = fields[ref] ?? []
-  fields[ref] = selected.includes(field) ? selected.filter((key) => key !== field) : [...selected, field]
-}
 const schemaFilter = ref('')
 const fieldRows = computed(() =>
   fields.value.filter((f) =>
@@ -307,10 +277,10 @@ function connectionDone(text:string) {
 }
 async function refresh() {
   const data = await api<Directory>('data')
-  if (props.metrics && !sources.value && !access.value) library.value = await api<Library>('metrics')
+  if (props.metrics && !sources.value) library.value = await api<Library>('metrics')
   directory.value = data
 }
-function edit(item?: Asset<Source> | Asset<Dataset> | Asset<Policy>, start?: ModelStart) {
+function edit(item?: Asset<Source> | Asset<Dataset>, start?: ModelStart) {
   close()
   schemaFilter.value = ''
   revision.value = item?.revision ?? 0
@@ -333,29 +303,6 @@ function edit(item?: Asset<Source> | Asset<Dataset> | Asset<Policy>, start?: Mod
         directViewNames.value = saved.direct.views.join('\n')
       }
     })
-  } else if (access.value) {
-    policy.value = item
-      ? JSON.parse(JSON.stringify(item.body))
-      : {
-          member: 0,
-          subject: 'USER',
-          enabled: true,
-          regions: [],
-          channels: [],
-          dimensions: [],
-          metrics: [],
-          datasets: [],
-          modelFields: {},
-        }
-    if (policy.value) {
-      const active = candidates.value.map((d) => d.ref)
-      const kept = policy.value.datasets.filter((x) => active.includes(x))
-      const modelFields = policy.value.modelFields ?? {}
-      policy.value.modelFields = Object.fromEntries(Object.entries(modelFields).filter(([ref]) => active.includes(ref)))
-      if (kept.length !== policy.value.datasets.length || Object.keys(modelFields).length !== Object.keys(policy.value.modelFields).length)
-        status.value = '部分明细授权版本已失效，保存前请重新核对。'
-      policy.value.datasets = kept
-    }
   } else {
     const def = (item?.body as Dataset | undefined)?.draft
     name.value = def?.name ?? ''
@@ -480,11 +427,6 @@ function save(action: string) {
         status.value = checkLabels[result.state]
         return
       }
-    } else if (access.value) {
-      const body = policy.value!
-      const modelFields = Object.fromEntries(Object.entries(body.modelFields).filter(([, keys]) => keys.length))
-      await api('data/access', { revision: revision.value, policy: { ...body, modelFields },requestId:props.ticket?.id,requestRevision:props.ticket?.revision })
-      if(props.ticket){emit('reviewed');return}
     } else {
       const dataset = draft.value
       await api('data/manage', { ...base, dataset })
@@ -605,11 +547,6 @@ function show(item: Asset<Dataset>, version = item.body.version) {
   })
 }
 perform(refresh).then(() => {
-  if(props.ticket && directory.value?.canAuthorize){
-    edit(directory.value.policies.find(p=>p.body.subject==='USER' && p.body.member===props.ticket?.owner))
-    if(policy.value)policy.value.member=props.ticket.owner
-    panel.value='审批数据申请 · 核对现有权限及本次变更'
-  }
   if (props.modelStart && directory.value?.canManage) edit(undefined, props.modelStart)
 })
 </script>
@@ -623,14 +560,12 @@ perform(refresh).then(() => {
           {{
             sources
               ? '直接配置只读数据库连接，或上传 Excel、CSV 文件。'
-              : access
-                ? '按 StaffOS 用户或主组织分配数据，个人策略优先。'
                 : '维护业务字段和已发布版本。预览最多显示 20 条授权记录。'
           }}
         </p>
       </div>
       <div class="controls">
-        <input v-if="!access" v-model="keyword" :placeholder="'搜索' + title" type="search" />
+        <input v-model="keyword" :placeholder="'搜索' + title" type="search" />
         <button :disabled="busy" @click="perform(refresh)">刷新</button>
         <SourceIntake v-if="sources&&directory?.canManage" :directory="directory" :disabled="busy" @revoked="revoked" @done="connectionDone" />
         <button v-if="allowed" class="primary" :disabled="busy" @click="edit()">新增{{ title }}</button>
@@ -651,11 +586,6 @@ perform(refresh).then(() => {
           <option v-for="(label, code) in stateLabels" :key="code" :value="code">{{ label }}</option>
         </select>
       </template>
-      <template v-else-if="access">
-        <b>已启用 {{ policyCount }}</b
-        ><span>已停用 {{ directory.policies.length - policyCount }}</span>
-        <span>生效顺序　初始化账户 → 用户 → 主组织</span>
-      </template>
       <template v-else>
         <button
           v-for="(label, code) in { '': '全部', open: '已发布', pending: '待发布' }"
@@ -672,7 +602,7 @@ perform(refresh).then(() => {
         <span>{{ results.length }} 个数据模型</span>
       </template>
     </div>
-    <ServiceDesk v-if="!sources && !access && directory?.canSchedule" :directory="directory" @revoked="revoked" />
+    <ServiceDesk v-if="!sources && directory?.canSchedule" :directory="directory" @revoked="revoked" />
     <ConnectionHealth v-if="sources && directory?.canManage" :items="sourceResults" :checks="directory.checks" :busy="busy"
       @running="value=>{ busy=value; if(!value) perform(refresh) }" @checked="(key,result) => { if (directory) directory.checks[key] = result }"
       @revoked="revoked" @inspect="openConnection" />
@@ -708,28 +638,6 @@ perform(refresh).then(() => {
           </tr>
         </tbody>
       </table>
-      <table v-else-if="access">
-        <thead>
-          <tr>
-            <th>对象</th>
-            <th>区域</th>
-            <th>渠道</th>
-            <th>指标</th>
-            <th>状态</th>
-            <th>操作</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="p in directory.policies" :key="p.id">
-            <td>{{ p.body.subject === 'USER' ? '用户' : '主组织' }} · {{ p.body.member }}</td>
-            <td>{{ p.body.regions.join('、') }}</td>
-            <td>{{ p.body.channels.join('、') }}</td>
-            <td>{{ p.body.metrics.map((m) => labels[m]).join('、') }}</td>
-            <td>{{ p.body.enabled ? '已启用' : '已停用' }}</td>
-            <td><button @click="edit(p)">编辑</button></td>
-          </tr>
-        </tbody>
-      </table>
       <table v-else>
         <thead>
           <tr>
@@ -762,12 +670,11 @@ perform(refresh).then(() => {
           </tr>
         </tbody>
       </table>
-      <p v-if="access && !directory.policies.length" class="empty">暂无扩展授权。初始化账户由部署配置维护。</p>
       <p v-if="sources && !sourceResults.length" class="empty">暂无匹配的连接</p>
-      <p v-if="!sources && !access && !results.length" class="empty">暂无匹配的数据模型</p>
+      <p v-if="!sources && !results.length" class="empty">暂无匹配的数据模型</p>
     </section>
     <DatasetInspector
-      v-if="directory && !sources && !access && detail && !busy"
+      v-if="directory && !sources && detail && !busy"
       :key="detail.id + detail.revision"
       :directory="directory"
       :library="library"
@@ -912,7 +819,7 @@ perform(refresh).then(() => {
           </template>
         </fieldset>
         <fieldset v-else :disabled="busy">
-          <label v-if="!access" class="model-base" tabindex="-1">名称<input v-model="name" maxlength="64" :disabled="id === 'ledger'" /></label>
+          <label class="model-base" tabindex="-1">名称<input v-model="name" maxlength="64" :disabled="id === 'ledger'" /></label>
           <template v-if="sources">
             <label v-if="!id">来源类型
               <select v-model="engine" aria-label="来源类型" @change="changeEngine">
@@ -967,44 +874,6 @@ perform(refresh).then(() => {
                   class="primary" @click="save('source')">保存数据连接</button>
               </div>
             </template>
-          </template>
-          <template v-else-if="access && policy">
-            <label
-              >授权对象<select v-model="policy.subject" :disabled="!!id||!!ticket">
-                <option value="USER">用户</option>
-                <option value="ORG">主组织</option>
-              </select></label
-            >
-            <label
-              >StaffOS 编号<input type="number" v-model.number="policy.member" min="1" :disabled="!!id||!!ticket"
-            /></label>
-            <label><input type="checkbox" v-model="policy.enabled" />启用访问（停用将清空已选范围）</label>
-            <template v-if="policy.enabled">
-              <div class="checks" v-for="(caption, key) in columns" :key="key">
-                <strong>{{ caption }}</strong
-                ><label v-for="v in directory.limits[key]" :key="v"
-                  ><input type="checkbox" v-model="policy[key]" :value="v" />{{ labels[v] ?? v }}</label
-                >
-              </div>
-              <div class="checks">
-                <strong>现有明细授权</strong>
-                <label v-for="entry in candidates.filter((v) => v.legacy)" :key="entry.ref"
-                  ><input v-model="policy.datasets" type="checkbox" :value="entry.ref" />{{ entry.name }} v{{ entry.ref.split('@').at(-1) }}</label
-                >
-                <p>现有明细授权需要全部销售指标、区域和渠道分组权限。</p>
-              </div>
-              <div v-for="entry in candidates.filter((v) => !v.legacy)" :key="entry.ref" class="checks">
-                <strong>{{ entry.name }} v{{ entry.ref.split('@').at(-1) }}</strong>
-                <label v-for="f in entry.fields" :key="f.key">
-                  <input :checked="policy.modelFields[entry.ref]?.includes(f.key)" type="checkbox"
-                    @change="toggleField(entry.ref, f.key)" />{{ f.name }}
-                </label>
-              </div>
-            </template>
-            <div class="actions">
-              <p v-if="badPolicy" role="alert">每个授权范围至少选择一项。</p>
-              <button :disabled="!!badPolicy" class="primary" @click="save('policy')">{{ticket?'批准并保存授权':'保存授权'}}</button>
-            </div>
           </template>
           <template v-else>
             <label

@@ -25,7 +25,7 @@ class Fixture(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", mime)
         if response is not None:
-            for key in ("Cache-Control", "Retry-After"):
+            for key in ("Cache-Control", "Retry-After", "X-Analytics-Reason"):
                 value = response.getheader(key)
                 if value is not None:
                     self.send_header(key, value)

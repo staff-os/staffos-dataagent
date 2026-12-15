@@ -19,6 +19,7 @@ import io.staffos.dataagent.StaffAccess.Policy;
 @RestController
 class DataController {
 	private final SourceMigration migration;
+	private final PolicyReview policies;
 	private final ModelRevisions revisions;
 	private final SourceIntake intake;
 	private final Credentials credentials;
@@ -33,7 +34,8 @@ class DataController {
 	private final FileSources files;
 	private final FileIntake fileIntake;
 
-	DataController(Metadata meta, StaffAccess access, Datasets datasets, Warehouse warehouse, FileSources files, FileIntake fileIntake, RefreshPlans plans, SourceInventory inventory, ServiceSchedules schedules, ServiceIdentity identity, SourceIntake intake, Credentials credentials, ModelRevisions revisions, SourceMigration migration) {
+	DataController(Metadata meta, StaffAccess access, Datasets datasets, Warehouse warehouse, FileSources files, FileIntake fileIntake, RefreshPlans plans, SourceInventory inventory, ServiceSchedules schedules, ServiceIdentity identity, SourceIntake intake, Credentials credentials, ModelRevisions revisions, SourceMigration migration, PolicyReview policies) {
+		this.policies = policies;
 		this.migration = migration;
 		this.revisions = revisions;
 		this.intake = intake;
@@ -51,9 +53,6 @@ class DataController {
 	}
 
 	record Selection(String id, int version) {
-	}
-
-	record Authorization(int revision, Policy policy, String requestId, Integer requestRevision) {
 	}
 
 	@ModelAttribute
@@ -207,46 +206,27 @@ class DataController {
 		});
 	}
 
-	@PostMapping("/data/access")
-	Object authorize(@RequestBody Authorization grant, HttpServletRequest request) {
-		var actor = access.actor(request);
-		actor.manage("access:manage");
-		return meta.atomic(() -> savePolicy(grant, request, actor));
+	@GetMapping(value="/data",params="policies")
+	Object permissions(@RequestParam String policies, HttpServletRequest request) {
+		return access.checked(request, actor -> {
+			actor.require("data:read");
+			actor.manage("access:manage");
+			if ("versions".equals(policies)) return datasets.grantable(actor);
+			if ("list".equals(policies)) {
+				var scope = actor.scope();
+				// 列表和历史不读取业务库，故障时仍能按已存目标停用策略。
+				return Map.of("policies",meta.list(actor.tenant(),"policy",Policy.class),
+					"limits",Map.of("regions",scope.regions(),"channels",scope.channels(),"metrics",scope.metrics(),"dimensions",scope.dimensions()));
+			}
+			return this.policies.history(actor,policies);
+		});
 	}
 
-	private Object savePolicy(Authorization grant, HttpServletRequest request, Actor actor) {
-		meta.lockCatalog(actor.tenant());
-		var p = grant.policy();
-		if (p == null || p.member() <= 0 || p.subject() == null
-			|| p.subject() == StaffAccess.Subject.USER && (p.member() == actor.uid() || access.bootstrap(actor.tenant(), p.member())))
-			throw SalesPlan.invalid();
-		var scope = actor.scope();
-		if (p.enabled()) {
-			p.resolve(actor.tenant(), actor.uid(), true, true, false);
-			if (!scope.regions().containsAll(p.regions()) || !scope.channels().containsAll(p.channels()) || !scope.dimensions().containsAll(p.dimensions())
-				|| !scope.metrics().containsAll(p.metrics())) throw SalesScope.denied();
-			var versions = datasets.grantable(actor).stream().collect(java.util.stream.Collectors.toMap(Datasets.Version::ref, v -> v));
-			if (p.datasets() == null || p.datasets().stream().anyMatch(ref -> !versions.containsKey(ref) || !versions.get(ref).legacy())
-				|| !p.datasets().isEmpty()
-					&& (p.metrics().size() != SalesPlan.Metric.values().length || p.dimensions().size() != SalesPlan.Dimension.values().length)
-				|| p.modelFields().size() > 100) throw SalesScope.denied();
-			for (var item : p.modelFields().entrySet()) {
-				var available = versions.get(item.getKey());
-				var fields = item.getValue();
-				if (available == null || available.legacy() || fields == null || fields.isEmpty() || fields.size() > available.fields().size()
-					|| fields.stream().distinct().count() != fields.size()
-					|| !available.fields().stream().map(Warehouse.Field::key).toList().containsAll(fields)) throw SalesScope.denied();
-			}
-		} else {
-			p = new Policy(p.subject(), p.member(), false, List.of(), List.of(), List.of(), List.of(), List.of(), Map.of());
-		}
-		if (grant.requestId() != null) {
-			actor.manage("request:review");
-			if (!p.enabled() || p.subject() != StaffAccess.Subject.USER || grant.requestRevision() == null) throw SalesPlan.invalid();
-			Requests.approve(meta, actor, grant.requestId(), grant.requestRevision(), p.member());
-		}
-		confirm(request, actor);
-		return meta.save(actor, "policy", p.id(), grant.revision(), p);
+	@PostMapping("/data/access")
+	Object authorize(@RequestBody PolicyReview.Input grant, @RequestParam(defaultValue="false") boolean preview,
+			HttpServletRequest request) {
+		var actor = access.actor(request);
+		return policies.process(actor,grant,preview,() -> confirm(request,actor));
 	}
 
 	private void confirm(HttpServletRequest request, Actor actor) {

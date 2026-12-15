@@ -1,6 +1,7 @@
 """验证自定义指标改版、停用传播和再发布。两个身份用于申请与复核，模型使用独立测试服务。"""
 
 from datetime import date, timedelta
+from access_checks import approve_policy
 from playwright.sync_api import expect, sync_playwright
 from sidebar import navigate
 
@@ -189,7 +190,7 @@ def verify_versions(call, origin):
     member_grant = dict(subject="USER",member=104,enabled=True,regions=["华东"],channels=["线上","线下"],
                         metrics=["NET","PAID","REFUND"],dimensions=["REGION","CHANNEL"],datasets=["sales@1"])
     revision=next((p["revision"] for p in query("data")["policies"] if p["id"]=="USER-104"),0)
-    query("data/access",dict(revision=revision,policy=member_grant))
+    approve_policy(call, dict(revision=revision,policy=member_grant))
     try:
         limited=call("metrics",sid="member")
         assert not limited["isolated"] and not limited["history"] and not limited["unavailable"]
@@ -197,7 +198,7 @@ def verify_versions(call, origin):
         call("explore",original,"member",403)
         call("metrics/review",target,"member",403)
     finally:
-        query("data/access",dict(revision=revision+1,policy=dict(member_grant,enabled=False)))
+        approve_policy(call, dict(revision=revision+1,policy=dict(member_grant,enabled=False)))
     call("explore",dict(original,metric=ident+"@2"),"member",403)
     assert query("explore",dict(original,metric=ident+"@2"))["total"]["value"]==55000000
     query("metrics/edit",dict(action="restore",id=ident,revision=4,restore=1))

@@ -82,6 +82,7 @@ function showBoard(id: string) {
 const Boards = defineAsyncComponent(() => import('./Boards.vue'))
 const Dialog = defineAsyncComponent(() => import('./Dialog.vue'))
 const Metrics = defineAsyncComponent(() => import('./Metrics.vue'))
+const AccessDesk = defineAsyncComponent(() => import('./access/AccessDesk.vue'))
 const DataCenter = defineAsyncComponent(() => import('./DataCenter.vue'))
 const ComparisonChart = defineAsyncComponent(() => import('./ComparisonChart.vue'))
 
@@ -338,9 +339,8 @@ init()
       :suggest="!!info?.actions.includes('metric:suggest') && info?.planner === 'llm'"
       v-else-if="section === 'metrics' && info?.metricsCenter"
     />
+    <AccessDesk v-else-if="section === 'access' && info?.dataCenter" :ticket="ticket" @reviewed="navigate('todo')" />
     <DataCenter
-      :ticket="ticket"
-      @reviewed="navigate('todo')"
       :metrics="!!info?.metricsCenter"
       :model-start="modelStart"
       @metrics="relatedMetrics"

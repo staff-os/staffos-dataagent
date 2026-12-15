@@ -12,6 +12,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from access_checks import approve_policy
 from playwright.sync_api import expect, sync_playwright
 
 
@@ -186,7 +187,7 @@ def verify_center(call, slow_test, sql):
     )
     call("data/access", dict(revision=0, policy=dict(grant, regions=["未知"])), "manager", 403)
     call("data/access", dict(revision=0, policy=dict(grant, subject="USER", member=101)), "manager", 400)
-    call("data/access", dict(revision=0, policy=grant), "manager")
+    approve_policy(call, dict(revision=0, policy=grant))
     view = call("data", sid="member")
     assert len(view["datasets"]) == 1 and not view["sources"] and not view["policies"] and not view["canManage"]
     call("data/manage", dict(action="deleteDraft", id=ident, revision=2), "member", 403)
@@ -248,15 +249,15 @@ def verify_center(call, slow_test, sql):
     render = dict(id=board["id"], revision=board["revision"], filters={})
     assert call("boards/render", render, "member")[0]["total"]["value"] == 15000000
     restricted = dict(grant, modelFields={ident + "@1": ["cents", "region"]})
-    call("data/access", dict(revision=1, policy=restricted), "manager")
+    approve_policy(call, dict(revision=1, policy=restricted))
     assert [f["key"] for f in call("data/preview", selection, "member")["fields"]] == ["region", "cents"]
     assert set(c["field"]["key"] for c in call("data/profile", selection, "member")["columns"]) == {"cents", "region"}
     call("explore", dict(metric=q["metric"], groups=["channel"], filters={}), "member", 400)
     call("explore", dict(metric=q["metric"], groups=[], filters={"channel": "线上"}), "member", 400)
-    call("data/access", dict(revision=2, policy=dict(grant, modelFields={ident + "@1": ["region"]})), "manager")
+    approve_policy(call, dict(revision=2, policy=dict(grant, modelFields={ident + "@1": ["region"]})))
     assert call("metrics", sid="member")["current"] == []
     call("explore", q, "member", 403)
-    call("data/access", dict(revision=3, policy=grant), "manager")
+    approve_policy(call, dict(revision=3, policy=grant))
     slow_test(call, q)
     manage("submit", id=ident, revision=4, dataset=dict(definition, name="新版订单明细"))
     assert publish("approve", 5)["body"]["version"] == 2
@@ -264,7 +265,7 @@ def verify_center(call, slow_test, sql):
     assert call("boards/render", render, "member")[0]["total"]["value"] == 15000000
     call("data/preview", dict(selection, version=2), "member", 403)
     assert call("data/preview", dict(selection, version=2), "manager")["rows"]
-    call("data/access", dict(revision=4, policy=dict(grant, modelFields=grant["modelFields"] | {ident + "@2": ["cents"]})), "manager")
+    approve_policy(call, dict(revision=4, policy=dict(grant, modelFields=grant["modelFields"] | {ident + "@2": ["cents"]})))
     assert call("data/preview", dict(selection, version=2), "member")["rows"][0].keys() == {"cents"}
     paused = manage("disableSource", id=key, revision=1)
     manage("diagnose", 409, id=key, revision=paused["revision"])
@@ -300,7 +301,7 @@ def verify_center(call, slow_test, sql):
         fields=manage("inspect", id=key, view="model_fixture_v"), grain="一行是一笔入账事件"))
     ident = sample["id"]
     publish("approve", 1)
-    call("data/access", dict(revision=5, policy=dict(grant, modelFields={ident + "@1": ["cents"]})), "manager")
+    approve_policy(call, dict(revision=5, policy=dict(grant, modelFields={ident + "@1": ["cents"]})))
     spec = dict(name="对账金额", aliases=[], meaning="合成样本金额", unit="分", dataset=ident, version=1, op="SUM", field="cents")
     metric = call("metrics/edit", dict(action="submit", revision=0, spec=spec), "manager")
     call("metrics/review", dict(id=metric["id"], revision=1, approve=True, evidence="按三条入账对账"), "reviewer")
@@ -315,7 +316,7 @@ def verify_center(call, slow_test, sql):
     sample_selection = dict(id=ident, version=1)
     assert call("data/preview", sample_selection, "member")["rows"] == [{"cents": "10000"}]
     assert call("data/profile", sample_selection, "member")["rows"] == 1
-    call("data/access", dict(revision=0, policy=dict(grant, subject="USER", member=104, enabled=False)), "manager")
+    approve_policy(call, dict(revision=0, policy=dict(grant, subject="USER", member=104, enabled=False)))
     call("data", sid="member", expected=403)
     print("连接引用、版本并发、发布、权限继承与个人停用验证通过")
 
@@ -910,7 +911,7 @@ def verify_preparation(call, sql, origin):
     grant = dict(subject="USER",member=104,enabled=True,regions=["华东"],channels=["线上"],
                  metrics=["NET","PAID","REFUND"],dimensions=["REGION","CHANNEL"],datasets=[],
                  modelFields={ident+"@1":["pay"],sub["id"]+"@1":["pay"],calculated[0]["id"]+"@1":[calculated[1]]})
-    call("data/access",dict(revision=1,policy=grant),"manager")
+    approve_policy(call, dict(revision=1,policy=grant))
     try:
         verify_projection(call, *calculated)
         rows=call("data/preview",ref,"member")["rows"]
@@ -921,7 +922,7 @@ def verify_preparation(call, sql, origin):
         assert call("explore",query,"member")["total"]["value"]==46
         assert "business_key" not in json.dumps(call("data",sid="member"))
     finally:
-        call("data/access",dict(revision=2,policy=dict(grant,enabled=False)),"manager")
+        approve_policy(call, dict(revision=2,policy=dict(grant,enabled=False)))
     with sync_playwright() as driver:
         browser=driver.chromium.launch()
         page=browser.new_page(viewport={"width":1450,"height":1000})
@@ -1023,9 +1024,9 @@ def verify_rollback(call, sources, ident, original, origin):
     model("reject",7,sid="reviewer")
     grant = dict(subject="USER",member=104,enabled=True,regions=["华东"],channels=["线上"],
                  metrics=["NET","PAID","REFUND"],dimensions=["REGION","CHANNEL"],datasets=[],modelFields={ident+"@2":["pay"]})
-    call("data/access",dict(revision=3,policy=grant),"manager")
+    approve_policy(call, dict(revision=3,policy=grant))
     model("requestRollback",8,**request)
-    call("data/access",dict(revision=4,policy=dict(grant,modelFields={ident+"@2":["code"]})),"manager")
+    approve_policy(call, dict(revision=4,policy=dict(grant,modelFields={ident+"@2":["code"]})))
     model("approve",9,409,sid="reviewer")
     model("reject",9,sid="reviewer")
     model("requestRollback",10,**request)
@@ -1036,7 +1037,7 @@ def verify_rollback(call, sources, ident, original, origin):
     assert audit["request"]["isolate"] and audit["version"]==3 and audit["reviewer"]==105
     call("data/preview",dict(id=ident,version=2),"manager",403)
     assert len(call("data/preview",dict(id=ident,version=3),"manager")["rows"])==4
-    call("data/access",dict(revision=5,policy=dict(grant,enabled=False)),"manager")
+    approve_policy(call, dict(revision=5,policy=dict(grant,enabled=False)))
     print("变更影响、两版直读对账、回滚双人复核、来源及同量授权漂移、故障版隔离与审计通过")
 
 
@@ -1465,7 +1466,7 @@ def verify_request_ui(origin, ticket_id):
         reviewer = browser.new_page()
         reviewer.context.add_cookies([dict(name="STAFFOS_SID", value="manager", url=origin)])
         reviewer.goto(origin + "/apps/analytics/#review=" + ticket_id)
-        expect(reviewer.get_by_role("button", name="批准并保存授权")).to_be_visible()
+        expect(reviewer.get_by_role("button", name="预览授权变更")).to_be_visible()
         expect(reviewer.get_by_label("StaffOS 编号")).to_have_value("106")
         expect(reviewer.get_by_label("StaffOS 编号")).to_be_disabled()
         browser.close()
@@ -1510,7 +1511,7 @@ def verify_tasks(call, sql, origin):
             verify_request_ui(origin, item["id"])
             grant = dict(revision=0, requestId=item["id"], requestRevision=1)
             call("data/access", dict(grant, policy=dict(policy, member=104)), "manager", 403)
-            call("data/access", dict(grant, policy=policy), "manager")
+            approve_policy(call, dict(grant, policy=policy))
             call("data/access", dict(grant, policy=policy), "manager", 409)
             assert call("requests", sid="candidate")["items"][0]["body"]["state"] == "APPROVED"
     assert not call("requests/inbox", sid="manager")
@@ -1642,7 +1643,7 @@ def verify_tasks(call, sql, origin):
     assert call("reports/subscribe", subscription, "candidate") == sub
     assert len(call("reports", sid="candidate")["subscriptions"]) == 1
     assert call("reports/run", dict(template=template), "candidate")["result"]["total"]["value"] == 25000000
-    call("data/access", dict(revision=1, policy=dict(policy, enabled=False)), "manager")
+    approve_policy(call, dict(revision=1, policy=dict(policy, enabled=False)))
     call("boards/render", render, "candidate", 403)
     call("reports/export", dict(input=dict(template=template), format="xlsx"), "candidate", 403)
     call("tasks", sid="candidate", expected=403)
@@ -1970,6 +1971,9 @@ DATAAGENT_DIRECT_TARGETS=POSTGRESQL@warehouse:5432/postgres
             return benchmark(origin, sql)
         call = verify(origin)
         from version_checks import verify_versions
+        if "--policy-review" in sys.argv:
+            from access_checks import check_review
+            return check_review(call, origin, sql, "--api-only" not in sys.argv)
         if "--dialog-scope" in sys.argv:
             return verify_dialog(call)
         if "--metric-filters" in sys.argv:

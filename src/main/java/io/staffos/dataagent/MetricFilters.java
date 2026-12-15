@@ -69,19 +69,23 @@ final class MetricFilters {
 	}
 
 	static boolean permitted(Actor actor, Spec spec) {
+		return permitted(actor.scope(),spec);
+	}
+
+	static boolean permitted(SalesScope range, Spec spec) {
 		if (spec.conditions()==null) {
 			if (spec.filter()==null || !SCOPED.contains(spec.filter())) return true;
-			return scope(actor,spec.filter()).contains(spec.equalsValue());
+			return scope(range,spec.filter()).contains(spec.equalsValue());
 		}
 		for (var block : spec.conditions().blocks())
 			for (var group : block.groups())
 				for (var t : group.terms())
-					if (SCOPED.contains(t.key()) && !scope(actor,t.key()).containsAll(t.values())) return false;
+					if (SCOPED.contains(t.key()) && !scope(range,t.key()).containsAll(t.values())) return false;
 		return true;
 	}
 
-	private static List<String> scope(Actor actor, String key) {
-		return "region".equals(key) ? actor.scope().visibleRegions() : actor.scope().visibleChannels();
+	private static List<String> scope(SalesScope range, String key) {
+		return "region".equals(key) ? range.visibleRegions() : range.visibleChannels();
 	}
 
 	// 预汇总表只保留维度、日期与度量的合计。逐行数值和标识筛选必须使用物化明细。

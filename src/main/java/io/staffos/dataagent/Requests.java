@@ -74,9 +74,14 @@ class Requests {
 	}
 
 	// 与授权写入共用事务，成员、审批人和请求版本都必须一致。
-	static void approve(Metadata meta, Actor a, String id, int revision, long member) {
+	static Asset<Item> checkApproval(Metadata meta, Actor a, String id, int revision, long member) {
 		var asset = pending(meta, a.tenant(), id, revision);
 		if (asset.owner() == a.uid() || asset.owner() != member) throw SalesScope.denied();
+		return asset;
+	}
+
+	static void approve(Metadata meta, Actor a, String id, int revision, long member) {
+		var asset = checkApproval(meta,a,id,revision,member);
 		meta.save(a, "request", id, revision, new Item(asset.body().purpose(), State.APPROVED, Instant.now()));
 	}
 }

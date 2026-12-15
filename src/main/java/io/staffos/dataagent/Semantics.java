@@ -198,6 +198,10 @@ class Semantics {
 	}
 
 	static boolean available(Actor actor, Release root, Map<String,Definition> visible, Map<String,Release> byKey, Set<String> disabled) {
+		return available(actor.scope(),root,visible,byKey,disabled);
+	}
+
+	static boolean available(SalesScope range, Release root, Map<String,Definition> visible, Map<String,Release> byKey, Set<String> disabled) {
 		var definition = visible.get(ref(root.spec()));
 		if (definition == null || !root.equals(byKey.get(root.key()))) return false;
 		Map<String, Release> tree = new LinkedHashMap<>();
@@ -207,14 +211,18 @@ class Semantics {
 			if (!ex.getStatusCode().is4xxClientError()) throw ex;
 			return false;
 		}
-		return java.util.Collections.disjoint(disabled,tree.keySet()) && hasFields(actor,definition,tree);
+		return java.util.Collections.disjoint(disabled,tree.keySet()) && hasFields(range,definition,tree);
 	}
 
 	static boolean hasFields(Actor actor, Definition definition, Map<String,Release> tree) {
+		return hasFields(actor.scope(),definition,tree);
+	}
+
+	private static boolean hasFields(SalesScope range, Definition definition, Map<String,Release> tree) {
 		var keys = definition.fields().stream().map(Field::key).collect(java.util.stream.Collectors.toSet());
 		return tree.values().stream().map(Release::spec)
 			.allMatch(s -> (s.field() == null || keys.contains(s.field())) && keys.containsAll(MetricFilters.keys(s))
-				&& MetricFilters.permitted(actor,s));
+				&& MetricFilters.permitted(range,s));
 	}
 
 	private static void collect(java.util.function.Function<String,Release> fetch, Release r,
