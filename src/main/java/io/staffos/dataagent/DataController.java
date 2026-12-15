@@ -65,6 +65,18 @@ class DataController {
 		result.put("canProfile", actor.has("data:profile") && actor.has("data:preview"));
 		result.put("bindings", manage ? warehouse.bindings(actor.tenant()) : List.of());
 		result.put("sources", manage ? datasets.sources(actor.tenant()) : List.of());
+		if (manage) {
+			var alerts = new LinkedHashMap<String, String>();
+			var sources = datasets.sources(actor.tenant());
+			for (var item : meta.list(actor.tenant(), SourceWatch.KIND, SourceWatch.Watch.class)) {
+				var value = item.body();
+				var label = value.failures() > 0 ? "连续失败 " + value.failures() + " 次" :
+					!value.changes().isEmpty() ? "字段变化 " + value.changes().size() + " 项" : null;
+				if (label != null && sources.stream().anyMatch(s -> s.id().equals(item.id())
+					&& s.revision() == value.sourceRevision() && !s.body().disabled())) alerts.put(item.id(), label);
+			}
+			result.put("alerts", alerts);
+		}
 		result.put("checks", manage ? datasets.checks(actor) : Map.of());
 		result.put("datasets", datasets.visible(actor));
 		result.put("modelDefinitions", datasets.authorized(actor));

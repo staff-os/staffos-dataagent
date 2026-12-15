@@ -3,7 +3,7 @@ product:
   key: analytics
   name: DataAgent 智能分析
   description: 销售周报、指标查询、区域与渠道下钻和智能问数
-  version: 1.15.0
+  version: 1.16.0
   productLine: DATA
   embedMode: iframe-sdk
   sort: 20

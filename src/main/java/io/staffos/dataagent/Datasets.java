@@ -86,12 +86,12 @@ class Datasets {
 	}
 
 	record ConnectionDetail(List<Metadata.Change<Source>> changes, List<Metadata.Change<ConnectionCheck>> checks,
-		FileSources.Snapshot file, DirectConnections.Settings direct) {
+		FileSources.Snapshot file, DirectConnections.Settings direct, SourceWatch.Detail monitor) {
 	}
 
-	record Command(String action, String id, int revision, Source source, Definition dataset, String view, DirectConnections.Input direct, Integer version) {
+	record Command(String action, String id, int revision, Source source, Definition dataset, String view, DirectConnections.Input direct, Integer version, Integer minutes) {
 		Command(String action, String id, int revision, Source source, Definition dataset, String view) {
-			this(action, id, revision, source, dataset, view, null, null);
+			this(action, id, revision, source, dataset, view, null, null, null);
 		}
 	}
 
@@ -101,6 +101,7 @@ class Datasets {
 	record JoinPreview(Preview preview, ModelJoin.Summary summary) {
 	}
 
+	private final SourceWatch watch;
 	private final Metadata meta;
 	private final Warehouse warehouse;
 	private final Materializations marts;
@@ -118,7 +119,8 @@ class Datasets {
 			: java.time.LocalDate.now(clock).with(java.time.temporal.TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY));
 	}
 
-	Datasets(Metadata meta, Warehouse warehouse, java.time.Clock clock, DataSettings.Settings config, FileSources files, DirectConnections direct, Materializations marts) {
+	Datasets(Metadata meta, Warehouse warehouse, java.time.Clock clock, DataSettings.Settings config, FileSources files, DirectConnections direct, Materializations marts, SourceWatch watch) {
+		this.watch = watch;
 		this.marts = marts;
 		this.clock = clock;
 		this.config = config;
@@ -136,9 +138,13 @@ class Datasets {
 		return value != null && !value.isBlank() && value.length() <= 64 && value.equals(value.strip()) && !value.matches(".*[\\p{Cntrl}].*");
 	}
 
+	static Asset<Source> ledger() {
+		return new Asset<>("ledger", 1, 0, new Source("销售分析库", "ledger", null, false));
+	}
+
 	List<Asset<Source>> sources(long tenant) {
 		var list = new ArrayList<Asset<Source>>();
-		list.add(new Asset<>("ledger", 1, 0, new Source("销售分析库", "ledger", null, false)));
+		list.add(ledger());
 		list.addAll(meta.list(tenant, "source", Source.class));
 		return list;
 	}
@@ -456,6 +462,7 @@ class Datasets {
 		actor.manage("data:manage");
 		if (command.action() == null || command.revision() < 0) throw SalesPlan.invalid();
 		long tenant = actor.tenant();
+		if ("watch".equals(command.action()) || "acceptSchema".equals(command.action())) return watch.configure(actor, command);
 		if ("diagnose".equals(command.action())) return diagnose(actor, command);
 		if ("discover".equals(command.action())) {
 			actor.require("data:preview");
@@ -479,7 +486,7 @@ class Datasets {
 			return new ConnectionDetail(meta.changes(tenant, "source", command.id(), Source.class),
 				meta.changes(tenant, "source-check", command.id(), ConnectionCheck.class),
 				FileSources.isBinding(source.binding()) ? files.snapshot(tenant, source.binding()) : null,
-				DirectConnections.isBinding(source.binding()) ? direct.settings(tenant, source.binding()) : null);
+				DirectConnections.isBinding(source.binding()) ? direct.settings(tenant, source.binding()) : null, watch.detail(tenant, command.id()));
 		}
 		meta.lockCatalog(tenant);
 		return switch (command.action()) {
@@ -500,6 +507,8 @@ class Datasets {
 			case "deleteSource" -> {
 				var stored = meta.require(tenant, "source", command.id(), Source.class);
 				ensureUnused(tenant, command.id());
+				meta.find(tenant, SourceWatch.KIND, stored.id(), SourceWatch.Watch.class)
+					.ifPresent(w -> meta.save(actor, SourceWatch.KIND, w.id(), w.revision(), null));
 				meta.save(actor, "source", command.id(), command.revision(), null);
 				if (FileSources.isBinding(stored.body().binding())) files.delete(actor, stored.body().binding());
 				if (DirectConnections.isBinding(stored.body().binding())) direct.delete(tenant, stored.body().binding());
@@ -609,33 +618,7 @@ class Datasets {
 	private ConnectionCheck diagnose(Actor actor, Command command) {
 		if (command.source() != null || command.direct() != null || command.view() != null || command.dataset() != null)
 			throw SalesPlan.invalid();
-		long tenant = actor.tenant();
-		var saved = sources(tenant).stream().filter(s -> s.id().equals(command.id())).findFirst().orElseThrow(SalesScope::denied);
-		if (saved.revision() != command.revision() || saved.body().disabled()) throw Metadata.conflict();
-		String key = saved.body().binding();
-		var binding = warehouse.bindings(tenant).stream().filter(b -> b.key().equals(key)).findFirst().orElse(null);
-		var views = new ArrayList<ViewCheck>();
-		var state = binding == null ? CheckState.BINDING_UNAVAILABLE : CheckState.READY;
-		if (binding != null) for (String view : binding.views()) {
-			long start = System.nanoTime();
-			int count = 0;
-			var result = CheckState.READY;
-			try {
-				count = fields(tenant, key, view).size();
-			} catch (Warehouse.ConnectionUnavailable e) {
-				result = CheckState.DATABASE_UNAVAILABLE;
-			} catch (ResponseStatusException e) {
-				result = e.getStatusCode().value() == 400 ? CheckState.INVALID_SCHEMA : CheckState.VIEW_UNAVAILABLE;
-			}
-			views.add(new ViewCheck(view, result, count, (System.nanoTime() - start) / 1000000));
-			if (state == CheckState.READY || result == CheckState.DATABASE_UNAVAILABLE) state = result;
-			if (result == CheckState.DATABASE_UNAVAILABLE) break;
-		}
-		var check = new ConnectionCheck(key, saved.revision(), state, Instant.now(clock), List.copyOf(views));
-		meta.lockCatalog(tenant);
-		if (!sources(tenant).contains(saved)) throw Metadata.conflict();
-		recordCheck(actor, saved.id(), check);
-		return check;
+		return watch.inspect(actor.tenant(), actor.uid(), command.id(), command.revision(), null);
 	}
 
 	private ConnectionCheck check(long tenant, String key, int revision) {

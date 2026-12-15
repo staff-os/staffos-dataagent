@@ -111,3 +111,12 @@ javac -encoding UTF-8 -cp 'target/classes:target/probe/BOOT-INF/lib/*' -d target
 python3 tests/jdbc_source_probe.py HIVE target/staffos-dataagent.jar target/probe/io/staffos/dataagent/JdbcSourceProbe.class
 python3 tests/jdbc_source_probe.py CLICKHOUSE target/staffos-dataagent.jar target/probe/io/staffos/dataagent/JdbcSourceProbe.class
 ```
+
+## 数据连接巡检与字段同步
+
+打开「数据接入与建模 → 数据连接」，点击连接名。在「元数据同步」中立即同步，可选择每 15 分钟、1 小时、6 小时或 24 小时自动巡检，选择手动并保存即停止。首次成功保存当前授权视图内的可建模字段与数据库类型，后续展示新增、移除、类型变化。改名表现为一删一增。打开同步清单可核对来源字段。连接列表显示变化数和连续失败数，重新加载可查看后台结果。告警在站内展示。
+
+- 使用现有 data:read 与 data:manage。配置和确认使用连接修订及巡检修订并发校验。系统任务每分钟检查到期计划，不保存用户会话，仅读取白名单视图的空结果元数据。重启后从元数据库继续，错过的时段合并为一次。变更连接后原计划失效。失败不覆盖上次成功清单。确认更新比较基准，不编辑模型，不放宽字段授权。
+- 授权的 PostgreSQL、MySQL 外部连接按完整配置独立使用只读 HikariCP，单池上限 4，最多 16 个池。借用最多等待 5 秒，空闲池约 5 分钟回收。详情显示本实例使用、空闲与排队数。测试直连配置绕过池。内置库使用原池，Hive、ClickHouse 与文件维持各自驱动的生命周期。
+- 参考 [Quick BI AIPro](https://help.aliyun.com/zh/quick-bi/user-guide/quick-bi-aipro-overview) 和 QwenPaw-Data 的 datasource_service.py 中已存连接测试、元数据列表与安全配置返回。保留本产品的视图白名单与租户规则。
+- 自动回归覆盖定时触发、基准确认与并发冲突。隔离 PostgreSQL 额外执行列改名、撤销授权、恢复并检查告警消退。浏览器覆盖自动和手动切换。

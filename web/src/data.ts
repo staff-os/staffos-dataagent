@@ -20,7 +20,13 @@ export interface ConnectionCheck {
   state: 'READY' | 'CONNECTED' | 'BINDING_UNAVAILABLE' | 'DATABASE_UNAVAILABLE' | 'VIEW_UNAVAILABLE' | 'INVALID_SCHEMA'
 }
 interface Change<T> { revision: number; actor: number; action: string; at: string; body: T }
+export interface Watch {
+  sourceRevision: number; minutes: number; next?: string; synced?: string; failures: number
+  changes: { column: string; before?: string; after?: string }[]
+  latest: Record<string,string>
+}
 export interface ConnectionDetail {
+  monitor: { watch: Asset<Watch>; pool?: { active: number; idle: number; waiting: number; capacity: number } }
   changes: Change<Source>[]
   checks: Change<ConnectionCheck>[]
   file?: { engine: 'CSV' | 'EXCEL'; sheet?: string; rows: number }
@@ -34,6 +40,7 @@ export interface Policy {
   modelFields: Record<string, string[]>
 }
 export interface Directory {
+  alerts?: Record<string,string>
   canAccelerate:boolean; canProfile: boolean; canManage: boolean; canAuthorize: boolean; canPreview: boolean; canPublish: boolean; canImport: boolean; canDirectConnect: boolean
   importScope: Pick<Policy, 'regions' | 'channels'>
   bindings: { key: string; engine: string; schema: string; views: string[] }[]

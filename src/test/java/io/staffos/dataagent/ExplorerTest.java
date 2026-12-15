@@ -21,7 +21,34 @@ import io.staffos.dataagent.StaffAccess.Actor;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class ExplorerTest {
+	@Autowired SourceWatch watch;
 	@Autowired Explorer explorer;
+
+	@Test
+	void scheduledSchemaComparisonPreservesBaselineUntilReviewed() {
+		var before = Map.of("a.region", "text", "a.n", "int");
+		var after = Map.of("a.n", "bigint", "a.day", "date");
+		assertThat(SourceWatch.compare(before, after)).containsExactly(
+			new SourceWatch.Delta("a.day", null, "date"), new SourceWatch.Delta("a.n", "int", "bigint"),
+			new SourceWatch.Delta("a.region", "text", null));
+		var owner = actor(80);
+		var old = new SourceWatch.Watch(1, 60, java.time.Instant.EPOCH, before, before, java.time.Instant.EPOCH, List.of(), 0);
+		meta.save(owner, SourceWatch.KIND, "ledger", 0, old);
+		watch.tick();
+		var refreshed = watch.detail(1, "ledger").watch();
+		assertThat(refreshed.body().baseline()).isEqualTo(before);
+		assertThat(refreshed.body().latest()).hasSize(6);
+		assertThat(refreshed.body().changes()).hasSize(8);
+		assertThat(refreshed.body().next()).isAfter(refreshed.body().synced());
+		watch.tick();
+		assertThat(watch.detail(1, "ledger").watch().revision()).isEqualTo(refreshed.revision());
+		var accept = new Datasets.Command("acceptSchema", "ledger", 1, null, null, null, null, refreshed.revision(), null);
+		var current = meta.atomic(() -> watch.configure(owner, accept));
+		assertThat(current.body().changes()).isEmpty();
+		assertThat(current.body().baseline()).isEqualTo(refreshed.body().latest());
+		assertThatThrownBy(() -> meta.atomic(() -> watch.configure(owner, accept))).isInstanceOf(ResponseStatusException.class);
+		meta.save(owner, SourceWatch.KIND, "ledger", current.revision(), null);
+	}
 	@Autowired Reports reports;
 	@Autowired Metadata meta;
 	@Autowired Semantics semantics;

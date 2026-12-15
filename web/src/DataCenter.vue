@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import ModelPreflight from './catalog/ModelPreflight.vue'
+import SourceMonitor from './catalog/SourceMonitor.vue'
 import ConnectionHealth from './catalog/ConnectionHealth.vue'
 import Relations from './catalog/Relations.vue'
 import type { Arm } from './data'
@@ -475,6 +476,21 @@ function openConnection(item: Asset<Source>) {
     panel.value = item.body.name + ' · 连接详情'
   })
 }
+function monitorAction(action: string, minutes?: number) {
+  const source = sourceDetail.value
+  if (!source) return
+  const { item, detail } = source
+  perform(async () => {
+    await api('data/manage', { action, id:item.id, revision:item.revision, version:detail.monitor.watch.revision, minutes })
+    const fresh = await api<ConnectionDetail>('data/manage', { action:'connection', id:item.id, revision:0 })
+    const next = await api<Directory>('data')
+    if (sourceDetail.value === source) {
+      source.detail = fresh
+      directory.value = next
+      status.value = action === 'watch' ? '巡检计划已保存' : action === 'diagnose' ? '已完成检查' : '已更新比较基准'
+    }
+  })
+}
 function inspectSource() {
   const item = sourceDetail.value?.item
   sourceFields.value = undefined
@@ -642,6 +658,7 @@ perform(refresh).then(() => {
             <td>{{ engineLabels[connection(s.body.binding)?.engine ?? ''] ?? '不可用' }}</td>
             <td>{{ s.body.binding }}</td>
             <td>{{ stateLabels[checkStatus(s)] }}<br/>
+              <button v-if="directory.alerts?.[s.id]" style="color:#a44312" @click="openConnection(s)">{{ directory.alerts[s.id] }}</button>
               <small v-if="directory.checks[s.id]?.sourceRevision === s.revision">{{dateLabel(directory.checks[s.id].at)}}</small>
             </td>
             <td>{{ usedBy(s.id)?.join('、') || '暂无引用' }}</td>
@@ -752,6 +769,7 @@ perform(refresh).then(() => {
             {{ sourceDetail.detail.direct.host }}:{{ sourceDetail.detail.direct.port }}/{{ sourceDetail.detail.direct.database }}
             <span v-if="sourceDetail.detail.direct.tls"> · TLS</span>
           </p>
+          <SourceMonitor v-if="!sourceDetail.item.body.disabled" :key="sourceDetail.detail.monitor.watch.revision" :monitor="sourceDetail.detail.monitor" @change="monitorAction" />
           <p v-if="sourceDetail.item.body.purpose">{{ sourceDetail.item.body.purpose }}</p>
           <label>授权视图
             <select v-model="chosenView" @change="inspectSource" :disabled="sourceDetail.item.body.disabled">
@@ -776,7 +794,7 @@ perform(refresh).then(() => {
             <b>检查记录</b>
             <ul v-if="sourceDetail.detail.checks.length">
               <li v-for="check in sourceDetail.detail.checks" :key="check.revision">
-                {{ dateLabel(check.body.at) }} · 用户 {{ check.actor }} · 连接修订 {{ check.body.sourceRevision }} · {{ checkLabels[check.body.state] }}
+                {{ dateLabel(check.body.at) }} · {{ check.actor ? '用户 ' + check.actor : '系统巡检' }} · 连接修订 {{ check.body.sourceRevision }} · {{ checkLabels[check.body.state] }}
                 <details v-if="check.body.views?.length">
                   <summary>查看 {{check.body.views.length}} 个视图的检查结果</summary>
                   <p v-for="v in check.body.views" :key="v.view">{{v.view}} · {{v.state === 'READY' ? v.fieldCount + ' 个字段' : checkLabels[v.state]}} · {{v.millis}} ms</p>

@@ -128,8 +128,10 @@ class Warehouse {
 	private final Path registry;
 	private final FileSources files;
 	private final DirectConnections direct;
+	private final ExternalPools pools;
 
-	Warehouse(NamedParameterJdbcTemplate ledger, ObjectMapper mapper, Settings config, Environment env, FileSources files, DirectConnections direct) {
+	Warehouse(NamedParameterJdbcTemplate ledger, ObjectMapper mapper, Settings config, Environment env, FileSources files, DirectConnections direct, ExternalPools pools) {
+		this.pools = pools;
 		this.ledger = ledger;
 		this.mapper = mapper;
 		this.config = config;
@@ -199,7 +201,7 @@ class Warehouse {
 	}
 
 	void probe(ConnectionSpec spec) {
-		external(spec, false, jdbc -> {
+		external(spec, false, false, jdbc -> {
 			jdbc.queryForObject("SELECT 1", Map.of(), Integer.class);
 			for (String view : spec.views()) table(spec, jdbc, view).fields();
 			return null;
@@ -211,7 +213,18 @@ class Warehouse {
 	}
 
 	private <T> T external(ConnectionSpec c, boolean joined, Function<NamedParameterJdbcTemplate, T> action) {
-		try (var conn = connect(c)) {
+		return external(c, joined, true, action);
+	}
+
+	ExternalPools.Stats stats(long tenant, String binding) {
+		if ("ledger".equals(binding) || FileSources.isBinding(binding)) return null;
+		var spec = DirectConnections.isBinding(binding) ? direct.connection(tenant, binding)
+			: connections(tenant).stream().filter(s -> binding.equals(s.key())).findFirst().orElse(null);
+		return spec != null && ExternalPools.supports(spec.engine()) ? pools.stats(spec) : null;
+	}
+
+	private <T> T external(ConnectionSpec c, boolean joined, boolean reusable, Function<NamedParameterJdbcTemplate, T> action) {
+		ExternalPools.Work<T> work = conn -> {
 			var jdbc = new JdbcTemplate(new SingleConnectionDataSource(conn, true));
 			if (c.engine() != Engine.CLICKHOUSE) jdbc.setQueryTimeout(15);
 			var named = new NamedParameterJdbcTemplate(jdbc);
@@ -224,12 +237,19 @@ class Warehouse {
 			} finally {
 				conn.rollback();
 			}
+		};
+		try {
+			var props = properties(c);
+			if (reusable && ExternalPools.supports(c.engine())) return pools.use(c, props, work);
+			try (var conn = connect(c, props)) {
+				return work.run(conn);
+			}
 		} catch (SQLException | DataAccessException e) {
 			throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, null, e);
 		}
 	}
 
-	private Connection connect(ConnectionSpec spec) {
+	private Properties properties(ConnectionSpec spec) {
 		var props = new Properties();
 		props.setProperty("user", spec.username());
 		props.setProperty("password", spec.password());
@@ -249,6 +269,10 @@ class Warehouse {
 			}
 			default -> { }
 		}
+		return props;
+	}
+
+	private Connection connect(ConnectionSpec spec, Properties props) {
 		try {
 			var conn = DriverManager.getConnection(spec.url(), props);
 			if (spec.engine() == Engine.HIVE || spec.engine() == Engine.CLICKHOUSE) return conn;

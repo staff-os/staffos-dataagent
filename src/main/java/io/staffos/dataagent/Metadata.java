@@ -159,7 +159,7 @@ class Metadata {
 		return saveOwned(p.tenant(), p.uid(), "request", id, revision, item);
 	}
 
-	private <T> Asset<T> saveOwned(long tenant, long user, String kind, String id, int expected, T value) {
+	<T> Asset<T> saveOwned(long tenant, long user, String kind, String id, int expected, T value) {
 		try {
 			return atomic(() -> {
 				String key = id == null ? UUID.randomUUID().toString() : id;

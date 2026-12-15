@@ -90,7 +90,7 @@ def verify(origin):
     return call
 
 
-def verify_center(call, slow_test):
+def verify_center(call, slow_test, sql):
     def manage(action, expected=200, **args):
         args.setdefault("revision", 0)
         return call("data/manage", dict(action=action, **args), "manager", expected)
@@ -114,7 +114,37 @@ def verify_center(call, slow_test):
     diagnosis=manage("diagnose", id=key, revision=1)
     assert diagnosis["state"] == "READY" and diagnosis["sourceRevision"] == 1
     assert any(r["view"]=="orders_v" and r["fieldCount"]==4 for r in diagnosis["views"])
-    assert manage("connection",id=key)["checks"][0]["body"]==diagnosis
+    details = manage("connection",id=key)
+    assert details["checks"][0]["body"] == diagnosis
+    monitor = details["monitor"]
+    assert monitor["pool"]["idle"] >= 1 and monitor["pool"]["capacity"] == 4
+    assert "orders_v.cents" in monitor["watch"]["body"]["latest"]
+    plan = dict(id=key, revision=1, version=monitor["watch"]["revision"])
+    manage("watch", 400, minutes=1, **plan)
+    manage("watch", 409, minutes=60, **dict(plan,version=0))
+    call("data/manage", dict(action="watch",minutes=60,**plan), "analyst",403)
+    scheduled=manage("watch",minutes=60,**plan)
+    assert scheduled["body"]["next"]
+    manage("watch",minutes=0,**dict(plan,version=scheduled["revision"]))
+    assert "password" not in json.dumps(details) and "jdbc:" not in json.dumps(details)
+    sql("ALTER VIEW orders_v RENAME COLUMN cents TO amount_in_cents;")
+    try:
+        manage("diagnose", id=key, revision=1)
+        drift = manage("connection",id=key)["monitor"]["watch"]["body"]
+        assert {c["column"] for c in drift["changes"]} == {"orders_v.cents","orders_v.amount_in_cents"}
+        sql("REVOKE SELECT ON orders_v FROM reader;")
+        try:
+            assert manage("diagnose",id=key,revision=1)["state"] == "VIEW_UNAVAILABLE"
+            broken = manage("connection",id=key)["monitor"]["watch"]["body"]
+            assert broken["failures"] == 1 and broken["latest"] == drift["latest"]
+            assert key in call("data",sid="manager")["alerts"]
+        finally:
+            sql("GRANT SELECT ON orders_v TO reader;")
+    finally:
+        sql("ALTER VIEW orders_v RENAME COLUMN amount_in_cents TO cents;")
+    manage("diagnose", id=key, revision=1)
+    assert key not in call("data",sid="manager")["alerts"]
+    print("连接池复用、列改名、权限丢失保留基准、恢复与调度版本通过")
     manage("source", 409, id=key, revision=0, source=asset["body"])
     manage("inspect", 403, id=key, view="sales_batch_v")
     fields = manage("inspect", id=key, view="orders_v")
@@ -1231,7 +1261,7 @@ DATAAGENT_DIRECT_TARGETS=POSTGRESQL@warehouse:5432/postgres
         assert items[0]["spec"]["field"] == "amount_cents" and items[0]["spec"]["op"] == "SUM"
         assert before == call("metrics", sid="manager")
         print("智能语义生成、越权、错误聚合和无副作用验证通过")
-        verify_center(call, slow_test)
+        verify_center(call, slow_test, sql)
         verify_join_models(call, sql)
         verify_direct_connection(call, password)
         verify_file_connection(call, sql)
