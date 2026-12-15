@@ -413,6 +413,37 @@ def verify_file_connection(call, sql, origin):
     draft = call("metrics/edit",dict(action="submit",revision=0,spec=large),"manager")
     call("metrics/review",dict(id=draft["id"],revision=1,approve=True,evidence="关联金额"),"reviewer")
     combined = dict(metric=draft["id"]+"@1",groups=["related_label","dim_brand"],filters={})
+    # 真实下推、对比范围合并和输出裁剪，最终查询仍按两个周期独立计算。
+    dates = dict(time="sold_on",start="2026-09-02",end="2026-09-03")
+    def trace(plan,sid="manager",expected=200):
+        return call("data/profile",dict(id=saved["id"],version=1,plan=plan),sid,expected)
+    trace(dates,"member",403)
+    for invalid in [dict(dates,time="cents"),dict(dates,columns=["tenant_id"]),
+                    dict(dates,filters={"product_id":"1"}),dict(dates,columns=["cents","cents"]),
+                    dict(dates,sql="invalid"),dict(dates,start="2021-01-01"),dict(dates,columns=[])]:
+        trace(invalid,expected=400)
+    baseline=trace({})
+    sample=trace(dict(dates,columns=["cents"]))
+    assert baseline["strategy"]==sample["strategy"]=="CROSS"
+    def fact(report):
+        return next(s for s in report["stages"] if s["input"]=="model_main")
+    assert fact(baseline)["rows"]==ORDER_ROWS and baseline["rows"]==ORDER_ROWS
+    assert fact(sample)["rows"]==sample["rows"]==ORDER_ROWS//2 and sample["pushed"]==["sold_on"]
+    assert sample["selected"]==2 and sample["available"]>2 and sample["residual"]==[]
+    assert sum(s["columns"] for s in baseline["stages"])>sum(s["columns"] for s in sample["stages"])
+    assert fact(sample)["bytes"]*2==fact(baseline)["bytes"]
+    assert not any(key in str(sample) for key in ["tenant_id","product_id","SELECT ","password"])
+    scoped=trace(dict(dates,compare="PREVIOUS",filters={"related_label":"设备"}))
+    assert scoped["rows"]==ORDER_ROWS//2 and fact(scoped)["rows"]==ORDER_ROWS
+    assert scoped["residual"]==["related_label"] and len(scoped["ranges"])==1
+    yearly=trace(dict(dates,compare="YEAR"))
+    assert len(yearly["ranges"])==2 and yearly["rows"]==ORDER_ROWS//2
+    periods=call("explore",dict(combined,**dates,compare="PREVIOUS"),"manager")
+    half=ORDER_ROWS//2
+    assert periods["total"]["value"]==half**2 and periods["total"]["prior"]==half*(half+1),periods
+    monthly=call("explore",dict(combined,**dates,groups=[],filters={"dim_brand":"乙"}),"manager")
+    assert monthly["total"]["value"]==half**2
+    print("执行诊断，主表行数及估算字节",fact(baseline)["rows"],fact(baseline)["bytes"],"→",fact(sample)["rows"],fact(sample)["bytes"],"环比、同比、维表后筛选通过",flush=True)
     started = time.monotonic()
     value = call("explore",combined,"manager")
     live = time.monotonic()-started
@@ -435,6 +466,25 @@ def verify_file_connection(call, sql, origin):
         sql(f"""CREATE OR REPLACE VIEW many_orders_v AS SELECT 1::bigint tenant_id,
             '华东'::text region,'线上'::text channel,(n+{delta})::integer cents,
             (10+10*(n%2))::integer product_id, DATE '2026-09-01' + (n%2)::integer AS sold_on FROM generate_series(1,{ORDER_ROWS}) n;""")
+    if "--large" in sys.argv:
+        # 实际 PostgreSQL 分区。两侧日期之间另有超出跨源单表上限的历史数据。
+        try:
+            sql("""CREATE TABLE orders_archive(sold_on date NOT NULL, cents integer) PARTITION BY RANGE(sold_on);
+                CREATE TABLE archive_prior PARTITION OF orders_archive FOR VALUES FROM ('2025-09-02') TO ('2025-09-03');
+                CREATE TABLE archive_old PARTITION OF orders_archive FOR VALUES FROM ('2025-09-03') TO ('2026-09-02');
+                CREATE TABLE archive_new PARTITION OF orders_archive FOR VALUES FROM ('2026-09-02') TO ('2026-09-03');
+                INSERT INTO orders_archive VALUES('2025-09-02',31),('2026-09-02',76);
+                INSERT INTO orders_archive SELECT '2026-03-01',n FROM generate_series(1,1000100)n;
+                CREATE OR REPLACE VIEW many_orders_v AS SELECT 1::bigint tenant_id, '华东'::text region,
+                    '线上'::text channel,cents,10::integer product_id,sold_on FROM orders_archive;""")
+            pruned=trace(dict(dates,compare="YEAR"))
+            assert fact(pruned)["rows"]==pruned["rows"]==2
+            audit=call("explore/verify",dict(combined,**dates,compare="YEAR"),"manager")["result"]
+            assert audit["total"]["value"]==76 and audit["total"]["prior"]==31
+            print("PostgreSQL 3 个日期分区 1000102 行，同期直查传输 2 行，金额 76 / 31",flush=True)
+        finally:
+            change_orders(0)
+            sql("DROP TABLE IF EXISTS orders_archive;")
     change_orders(1)
     try:
         fresh = call("explore/verify", combined, "manager")
@@ -1587,6 +1637,21 @@ DATAAGENT_DIRECT_TARGETS=POSTGRESQL@warehouse:5432/postgres
             page.screenshot(path="target/scheduler.png",animations="disabled")
             desk.get_by_role("button",name="新建服务任务").click()
             expect(desk.get_by_label("依赖任务")).to_contain_text("跨源商品分类")
+            desk.get_by_role("button",name="收起后台调度",exact=True).click()
+            page.get_by_placeholder("搜索数据模型").fill("大批订单")
+            scanner=page.locator(".scan-plan")
+            scanner.locator("summary").first.click()
+            scanner.get_by_label("日期字段").select_option("sold_on")
+            scanner.get_by_label("开始日期").fill("2026-09-02")
+            scanner.get_by_label("截止日期").fill("2026-09-03")
+            scanner.get_by_role("button",name="实测执行计划").click()
+            expect(scanner.locator(".measured")).to_contain_text(f"{ORDER_ROWS//2:,} 行",timeout=35000)
+            expect(scanner.locator(".measured")).to_contain_text("主表")
+            scanner.scroll_into_view_if_needed()
+            page.screenshot(path="target/execution-plan.png",animations="disabled")
+            scanner.get_by_label("对比范围").select_option("PREVIOUS")
+            expect(scanner.locator(".measured")).to_have_count(0)
+            print("模型实测计划展示主表与两张维表的读入量，变更条件后清除旧结果")
             browser.close()
         print("服务任务列表、审批记录、重试历史与可选依赖界面通过")
         print("重启遗留任务已中断，元数据与模型配置保留")

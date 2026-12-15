@@ -45,7 +45,11 @@ final class Federation {
 	}
 
 	static <T> T run(ModelJoin source, Map<String, Object> params, Materializations.Window window, Function<Joined,T> read) {
-		return temporary(SLOTS, jdbc -> read.apply(assemble(source, jdbc, params, window)));
+		return temporary(SLOTS, jdbc -> read.apply(assemble(source, jdbc, params, window, null, null)));
+	}
+
+	static <T> T optimized(ModelJoin source, Map<String, Object> params, ScanPlan main, List<ScanPlan.Stage> stages, Function<Joined,T> read) {
+		return temporary(SLOTS, jdbc -> read.apply(assemble(source, jdbc, params, null, main, stages)));
 	}
 
 	static <T> T temporary(Semaphore slots, Function<JdbcTemplate,T> action) {
@@ -68,7 +72,8 @@ final class Federation {
 		}
 	}
 
-	private static Joined assemble(ModelJoin source, JdbcTemplate jdbc, Map<String,Object> params, Materializations.Window window) {
+	private static Joined assemble(ModelJoin source, JdbcTemplate jdbc, Map<String,Object> params, Materializations.Window window,
+			ScanPlan scan, List<ScanPlan.Stage> stages) {
 		var budget = new Budget();
 		var arms = source.arms();
 		var keys = new LinkedHashSet<>(List.of("tenant_id", "region", "channel"));
@@ -90,7 +95,8 @@ final class Federation {
 				if (child.origin() == i + 1) child.pairs().forEach(pair -> columns.add(pair.leftKey()));
 			}
 			var name = "dim" + i;
-			var dimension = budget.copy(jdbc, name, source.side(i), columns, params);
+			var dimension = budget.transfer(jdbc, name, source.side(i), columns, params, null, null,
+				pairs.stream().map(ModelJoin.Pair::rightKey).toList(), stages);
 			var right = pairs.stream().map(pair -> dimension.quote(pair.rightKey())).toList();
 			try {
 				jdbc.execute("CREATE UNIQUE INDEX idx_" + name + " ON " + name + "(" + String.join(",",right) + ")");
@@ -118,7 +124,7 @@ final class Federation {
 			keys.add(f.key());
 			projections.add("m." + Engine.POSTGRESQL.quote(f.key()));
 		}
-		var main = budget.copy(jdbc, "model_main", source.main(), keys, params, window);
+		var main = budget.transfer(jdbc, "model_main", source.main(), keys, params, window, scan, List.of(), stages);
 		var filter = mandatory.isEmpty() ? "" : " WHERE " + String.join(" AND ", mandatory);
 		var plan = "(SELECT " + String.join(",", projections) + links + filter + ") model_rows";
 		return new Joined(new Table(main.jdbc(), plan, main.engine()), () -> {
@@ -139,6 +145,14 @@ final class Federation {
 		}
 
 		Table copy(JdbcTemplate jdbc, String name, Table source, Set<String> keys, Map<String,Object> params, Materializations.Window window) {
+			return transfer(jdbc, name, source, keys, params, window, null, List.of(), null);
+		}
+
+		private Table transfer(JdbcTemplate jdbc, String name, Table source, Set<String> keys, Map<String,Object> params,
+				Materializations.Window window, ScanPlan scan, List<String> joinKeys, List<ScanPlan.Stage> stages) {
+			long start = System.nanoTime();
+			long previous = remaining;
+			QueryControl.checkpoint();
 			String constraint = "";
 			if (window != null) {
 				String column = source.quote(window.field());
@@ -146,11 +160,17 @@ final class Federation {
 				params = new java.util.HashMap<>(params);
 				params.put("refreshStart", java.sql.Date.valueOf(window.from()));
 			}
+			if (scan != null) {
+				params = new java.util.HashMap<>(params);
+				constraint += scan.bind(source,params);
+			}
+			// 右侧任一匹配键为空的记录不可能参与等值匹配，保留其他行的完整唯一性校验。
+			for (String key : joinKeys) constraint += " AND " + source.quote(key) + " IS NOT NULL";
 			String fields = keys.stream().map(source::quote).collect(Collectors.joining(","));
 			String sql = "SELECT " + fields + " FROM " + source.name() + " WHERE " + ScopedView.scope("") + constraint + " LIMIT " + (MAX_ROWS + 1);
 			// 目标表采用双引号标识符，避免保留字和大小写歧义。列类型从驱动元数据映射到固定白名单。
 			var target = new Table(new NamedParameterJdbcTemplate(jdbc), name, Engine.POSTGRESQL);
-			source.jdbc().execute(sql, params, statement -> {
+			int countRows = QueryControl.execute(source.jdbc(),sql,params,statement -> {
 				if (source.engine() == Engine.POSTGRESQL || source.engine() == Engine.MYSQL) {
 					statement.getConnection().setAutoCommit(false);
 					statement.setFetchSize(source.engine() == Engine.MYSQL ? Integer.MIN_VALUE : 1000);
@@ -182,9 +202,10 @@ final class Federation {
 					}
 					if (!batch.isEmpty()) jdbc.batchUpdate(insert, batch);
 					jdbc.execute("COMMIT");
-					return null;
+					return count;
 				}
 			});
+			if (stages!=null) stages.add(new ScanPlan.Stage(name,countRows,keys.size(),previous-remaining,(System.nanoTime()-start)/1000000));
 			return target;
 		}
 	}

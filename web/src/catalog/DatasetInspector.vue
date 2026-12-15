@@ -2,6 +2,7 @@
 import ModelVersions from './ModelVersions.vue'
 import ModelMap from './ModelMap.vue'
 import Acceleration from './Acceleration.vue'
+import ExecutionPlan from './ExecutionPlan.vue'
 import { computed, ref } from 'vue'
 import { api, ApiError } from '../sales'
 import { roles, type Asset, type Dataset, type Directory } from '../data'
@@ -66,6 +67,8 @@ async function inspect() {
       :directory="directory" :model="definition" :library="library" :id="item.id" :version="item.body.version" />
     <ModelVersions @done="emit('done',$event)" @revoked="emit('revoked')" :item="item" :directory="directory" @restore="emit('restore',$event)" @preview="emit('preview',$event)" />
     <Acceleration v-if="directory.canAccelerate && definition.source !== 'ledger'" :key="item.id+'@'+item.body.version" :id="item.id" :version="item.body.version" :model="definition" :quality="directory.canProfile" @revoked="emit('revoked')" />
+    <ExecutionPlan v-if="directory.canManage && directory.canProfile && directory.canPreview && definition.source !== 'ledger'"
+      :key="item.id+'@'+item.body.version" :id="item.id" :version="item.body.version" :model="definition" @revoked="emit('revoked')" />
     <div class="quality-tools">
       <h2>字段与质量</h2>
       <input type="search" placeholder="查找字段或业务名" v-model="search" aria-label="查找字段" />

@@ -381,12 +381,12 @@ class Datasets {
 		}
 	}
 
-	<T> T query(Actor actor, String id, int version, Definition d, boolean sumsOnly, java.util.function.BiFunction<Table,String,T> read) {
-		if ("ledger".equals(d.source()) || !actor.has("data:accelerate")) return use(actor, d, table -> read.apply(table, null));
+	<T> T query(Actor actor, String id, int version, Definition d, boolean sumsOnly, ScanPlan plan, java.util.function.BiFunction<Table,String,T> read) {
+		if ("ledger".equals(d.source()) || !actor.has("data:accelerate")) return scan(actor, d, plan, null, table -> read.apply(table, null));
 		var key = partition(actor, id, version, d);
 		var result = marts.read(key, sumsOnly, read, () -> {
 			String service = shared(actor,id,version,d);
-			var value = marts.read(service,sumsOnly,read,() -> use(actor,d,table -> read.apply(table,null)));
+			var value = marts.read(service,sumsOnly,read,() -> scan(actor,d,plan,null,table -> read.apply(table,null)));
 			if (service != null && !service.equals(shared(actor,id,version,d))) throw Metadata.conflict();
 			return value;
 		});
@@ -410,6 +410,41 @@ class Datasets {
 		var source = source(actor.tenant(), append.source());
 		if (source.disabled() || "ledger".equals(source.binding())) throw SalesScope.denied();
 		return warehouse.use(actor.tenant(),source.binding(),append.view(),action);
+	}
+
+	<T> T scan(Actor actor, Definition d, ScanPlan plan, List<ScanPlan.Stage> stages, Function<Table,T> read) {
+		if (d.preparation()!=null || d.join()==null || d.join().source()==null) return use(actor,d,read);
+		return withJoin(actor.tenant(), d, join -> {
+			// 先校验发布的完整结构。裁剪输出不能绕过失效字段、维表唯一性和中间关联键检查。
+			checkShape(d, join);
+			var projected = new ModelJoin(join.main(),join.related(),plan.project(d),join.others());
+			return Federation.optimized(projected,ScopedView.parameters(actor),plan.main(d),stages,ready -> read.apply(ready.table()));
+		});
+	}
+
+	ScanPlan.Report diagnose(Actor actor, String id, int version, ScanPlan.Trial trial) {
+		actor.manage("data:manage");
+		actor.require("data:profile");
+		actor.require("data:preview");
+		var d = published(actor,id,version);
+		var before = revisions(actor.tenant(),d);
+		if (before==null) throw SalesPlan.invalid();
+		var plan = ScanPlan.validated(actor,d,trial);
+		var stages = new ArrayList<ScanPlan.Stage>();
+		long start = System.nanoTime();
+		ScanPlan.Report report;
+		if (d.preparation()!=null) {
+			report = PreparationEngine.run(this,actor,d,ready -> {
+				var counts = ready.counts();
+				stages.add(new ScanPlan.Stage("prepare",counts.input(),d.fields().size(),0,(System.nanoTime()-start)/1000000));
+				return plan.measure(actor,d,"PREPARE",stages,ready.table(),start);
+			});
+		} else {
+			String strategy = d.join()==null ? "SOURCE" : d.join().source()==null ? "DATABASE" : "CROSS";
+			report = scan(actor,d,plan,stages,table -> plan.measure(actor,d,strategy,stages,table,start));
+		}
+		if (!d.equals(published(actor,id,version)) || !before.equals(revisions(actor.tenant(),d))) throw Metadata.conflict();
+		return report;
 	}
 
 	<T> T use(Actor actor, Definition definition, Function<Table, T> action) {

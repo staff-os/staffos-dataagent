@@ -106,7 +106,10 @@ class Explorer {
 	}
 
 	private Checked validateConditions(Actor actor, Query q, Checked checked) {
-		var definition = checked.definition();
+		return new Checked(checked.metric(),checked.definition(),checked.tree(),validateRange(actor,checked.definition(),q));
+	}
+
+	static Interval validateRange(Actor actor, Datasets.Definition definition, Query q) {
 		var dimensions = definition.fields().stream().filter(f -> f.role() == Role.DIMENSION || f.role() == Role.TIME).map(Warehouse.Field::key).toList();
 		if (q.groups() == null || q.groups().size() > 2 || q.groups().stream().distinct().count() != q.groups().size() || q.filters() == null
 			|| q.filters().size() > 8 || !dimensions.containsAll(q.groups()) || !dimensions.containsAll(q.filters().keySet())
@@ -121,7 +124,7 @@ class Explorer {
 		}
 		var prior = previous(q);
 		if (prior != null && !prior.start().isBefore(prior.end())) throw SalesPlan.invalid();
-		return new Checked(checked.metric(), definition, checked.tree(), prior);
+		return prior;
 	}
 
 	// 仅核对账本批次覆盖范围，待办列表不触发业务查询。
@@ -247,8 +250,9 @@ class Explorer {
 				};
 				return components != null || batch == null ? compute.get() : cache.lookup(new ResultCache.Key(actor, q, metric, definition, null, batch), compute);
 			};
-			if (direct) return datasets.use(actor, definition, table -> calculate.apply(table, null));
-			return datasets.query(actor, spec.dataset(), spec.version(), definition, sumsOnly, calculate);
+			var plan = ScanPlan.metric(q, checked);
+			if (direct) return datasets.scan(actor, definition, plan, null, table -> calculate.apply(table, null));
+			return datasets.query(actor, spec.dataset(), spec.version(), definition, sumsOnly, plan, calculate);
 		};
 		var cached = direct || components != null ? live.get() : cache.lookup(new ResultCache.Key(actor, q, metric, definition, snapshot, null), live);
 		if (ledger && !snapshot.equals(sales.snapshot(scope))) throw Metadata.conflict();

@@ -38,15 +38,25 @@ final class QueryControl {
 	}
 
 	static <T> List<T> fetch(NamedParameterJdbcTemplate jdbc, String sql, Map<String, Object> params, RowMapper<T> mapper) {
+		return execute(jdbc, sql, params, statement -> {
+			try (var rs = statement.executeQuery()) {
+				return new RowMapperResultSetExtractor<>(mapper).extractData(rs);
+			}
+		});
+	}
+
+	// 流式跨源搬运也受当前查询中止控制，首行返回前即可通知驱动。
+	static <T> T execute(NamedParameterJdbcTemplate jdbc, String sql, Map<String, Object> params,
+			org.springframework.jdbc.core.PreparedStatementCallback<T> action) {
 		QueryControl control = ACTIVE.get();
-		if (control == null) return jdbc.query(sql, params, mapper);
-		return jdbc.execute(sql, params, statement -> {
+		if (control == null) return jdbc.execute(sql,params,action);
+		return jdbc.execute(sql,params,statement -> {
 			control.active = statement;
 			try {
-				if (control.cancelled) throw new CancellationException();
-				try (var rs = statement.executeQuery()) {
-					return new RowMapperResultSetExtractor<>(mapper).extractData(rs);
-				}
+				checkpoint();
+				var result = action.doInPreparedStatement(statement);
+				checkpoint();
+				return result;
 			} finally {
 				control.active = null;
 			}

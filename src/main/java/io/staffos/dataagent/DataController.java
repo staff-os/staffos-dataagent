@@ -136,10 +136,13 @@ class DataController {
 			: plans.manage(actor, command, access.recheck(request, actor)));
 	}
 
+	record ProfileCheck(String id, int version, ScanPlan.Trial plan) {}
+
 	@PostMapping("/data/profile")
-	ScopedView.Profile profile(@RequestBody Selection selection, HttpServletRequest request) {
+	Object profile(@RequestBody ProfileCheck selection, HttpServletRequest request) {
 		return access.checked(request, actor -> {
 			actor.require("data:read");
+			if (selection.plan()!=null) return datasets.diagnose(actor,selection.id(),selection.version(),selection.plan());
 			var result = datasets.profile(actor, selection.id(), selection.version());
 			datasets.published(actor, selection.id(), selection.version());
 			return result;
