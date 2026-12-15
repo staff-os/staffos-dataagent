@@ -89,7 +89,7 @@ function connect(key:string) {
 
 <template>
   <section class="model-map" aria-label="模型关系与字段血缘">
-    <header><b>{{ editor ? '可视化关联' : '模型关系与字段血缘' }}</b><span>{{ 1+edges.length }} 张表 · {{ model.fields.length }} 个输出字段</span></header>
+    <header><b>{{ editor ? '可视化关联' : '模型关系与字段血缘' }}</b><span>{{ 1+edges.length+(model.preparation?.append.length??0) }} 张表 · {{ model.fields.length }} 个输出字段</span></header>
     <div v-if="edges.length" class="topology">
       <div class="node fact">
         <small>主表 · {{ sourceName() }}</small><b>{{ model.view }}</b>

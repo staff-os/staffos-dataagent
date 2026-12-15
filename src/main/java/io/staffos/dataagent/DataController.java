@@ -21,6 +21,7 @@ import io.staffos.dataagent.StaffAccess.Policy;
 
 @RestController
 class DataController {
+	private final SourceMigration migration;
 	private final ModelRevisions revisions;
 	private final SourceIntake intake;
 	private final Credentials credentials;
@@ -35,7 +36,8 @@ class DataController {
 	private final FileSources files;
 	private final FileIntake fileIntake;
 
-	DataController(Metadata meta, StaffAccess access, Datasets datasets, Warehouse warehouse, FileSources files, FileIntake fileIntake, RefreshPlans plans, SourceInventory inventory, ServiceSchedules schedules, ServiceIdentity identity, SourceIntake intake, Credentials credentials, ModelRevisions revisions) {
+	DataController(Metadata meta, StaffAccess access, Datasets datasets, Warehouse warehouse, FileSources files, FileIntake fileIntake, RefreshPlans plans, SourceInventory inventory, ServiceSchedules schedules, ServiceIdentity identity, SourceIntake intake, Credentials credentials, ModelRevisions revisions, SourceMigration migration) {
+		this.migration = migration;
 		this.revisions = revisions;
 		this.intake = intake;
 		this.credentials = credentials;
@@ -163,6 +165,8 @@ class DataController {
 			confirm(request,actor);
 			return result;
 		}
+		if (command.migration() != null || SourceMigration.handles(command.action()))
+			return migration.handle(actor, command, () -> confirm(request, actor));
 		if ("previewIntake".equals(command.action()) || "applyIntake".equals(command.action()))
 			return intake.handle(actor, command.batch(), "applyIntake".equals(command.action()), () -> confirm(request, actor));
 		if ("checkCredential".equals(command.action()) || "rotateCredential".equals(command.action()))
@@ -182,6 +186,11 @@ class DataController {
 			actor.manage("data:publish");
 			var result = revisions.compare(actor,command.id(),command.revision(),command.version(),"trialVersions".equals(command.action()));
 			confirm(request,actor);
+			return result;
+		}
+		if ("reviewInputs".equals(command.action())) {
+			var result = migration.review(actor, command);
+			confirm(request, actor);
 			return result;
 		}
 		if ("preflight".equals(command.action())) {

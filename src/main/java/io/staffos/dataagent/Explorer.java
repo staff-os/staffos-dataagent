@@ -351,7 +351,7 @@ class Explorer {
 		return hive ? new org.springframework.jdbc.core.SqlParameterValue(java.sql.Types.DATE, java.sql.Date.valueOf(day)) : day;
 	}
 
-	private static BigDecimal aggregateValue(ResultSet rows, int index, boolean hive) throws SQLException {
+	static BigDecimal aggregateValue(ResultSet rows, int index, boolean hive) throws SQLException {
 		if (!hive) return rows.getBigDecimal(index);
 		// Hive JDBC 不能用 getBigDecimal 读取 BIGINT 聚合值。
 		String value = rows.getString(index);

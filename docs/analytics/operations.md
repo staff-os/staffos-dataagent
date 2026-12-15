@@ -5,9 +5,9 @@
 交付包面向 Linux amd64 和支持 !reset 的 Docker Compose。压缩包外的 .sha256 文件校验整个包，解压目录中的 SHA256SUMS 校验每一项。仅在受信任的构建机运行打包脚本。部署包中不含用户配置、凭据或业务数据。
 
 ```sh
-sha256sum -c StaffOS-DataAgent-1.33.0-linux-amd64.tar.gz.sha256
-tar -xzf StaffOS-DataAgent-1.33.0-linux-amd64.tar.gz
-cd StaffOS-DataAgent-1.33.0-linux-amd64
+sha256sum -c StaffOS-DataAgent-1.34.0-linux-amd64.tar.gz.sha256
+tar -xzf StaffOS-DataAgent-1.34.0-linux-amd64.tar.gz
+cd StaffOS-DataAgent-1.34.0-linux-amd64
 sha256sum -c SHA256SUMS
 docker load -i images.tar
 docker compose -f compose.yaml -f deploy/offline.yaml config --quiet
@@ -49,7 +49,7 @@ bash deploy/verify-restore.sh "$bundle"
 不带 `--with-files` 的旧式 `bash deploy/backup.sh /受控备份目录` 只产生元数据库备份和校验值，缺少上传库，不能单独完整恢复含文件连接的部署。
 
 ```sh
-export RESTORE_IMAGE=staffos-dataagent-postgres:1.33.0
+export RESTORE_IMAGE=staffos-dataagent-postgres:1.34.0
 bash deploy/verify-restore.sh /受控备份目录/dataagent-时间戳.dump
 ```
 

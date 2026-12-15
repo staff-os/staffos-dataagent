@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import VersionGate from './catalog/VersionGate.vue'
+import InputReview from './catalog/InputReview.vue'
 import ModelPreflight from './catalog/ModelPreflight.vue'
 import ServiceDesk from './catalog/ServiceDesk.vue'
 import SourceBrowser from './catalog/SourceBrowser.vue'
@@ -379,7 +380,20 @@ function resetDirect() {
   }
   directViewNames.value = directPassword.value = ''
 }
-function changeSource() {
+function mayReplace(event:Event, former:string) {
+  if (!draft.value.preparation && !relation.value.view && !editing.value?.body.published) return true
+  if (window.confirm('直接切换将重置关联、字段和数据准备。保留已有配置可在已发布模型详情中使用「迁移来源」。仍要切换吗？')) return true
+  ;(event.target as HTMLSelectElement).value=former
+  return false
+}
+function changeView(event:Event) {
+  if (!mayReplace(event,view.value)) return
+  view.value=(event.target as HTMLSelectElement).value
+  inspect()
+}
+function changeSource(event:Event) {
+  if (!mayReplace(event,source.value)) return
+  source.value=(event.target as HTMLSelectElement).value
   view.value = views.value[0] ?? ''
   inspect()
 }
@@ -851,6 +865,7 @@ perform(refresh).then(() => {
           </p>
           <template v-if="reviewing.body.submittedBy != null && reviewing.body.draft">
             <p>提交人 {{ reviewing.body.submittedBy }} · {{ reviewing.body.draft.view }} · {{ reviewing.body.draft.grain }}</p>
+            <InputReview :id="reviewing.id" :revision="reviewing.revision" :key="reviewing.id+reviewing.revision" @revoked="revoked" />
             <section v-if="reviewing.body.draft.preparation">
               <b>数据准备</b>
               <p v-for="a in reviewing.body.draft.preparation.append" :key="a.source+a.view">追加 {{link(a.source)?.name}} / {{a.view}} · {{Object.entries(a.mapping).map(([key,v])=>v+' → '+key).join('、')}}</p>
@@ -994,7 +1009,7 @@ perform(refresh).then(() => {
           <template v-else>
             <label
               >数据连接<select
-                v-model="source"
+                :value="source"
                 aria-label="数据连接"
                 @change="changeSource"
               >
@@ -1003,7 +1018,7 @@ perform(refresh).then(() => {
             >
             <label>每行代表什么<input v-model="grain" maxlength="64" placeholder="例如一笔入账事件" /></label>
             <label
-              >主视图<select v-model="view" aria-label="主视图" @change="inspect()">
+              >主视图<select :value="view" aria-label="主视图" @change="changeView">
                 <option v-for="v in views" :key="v">{{ v }}</option>
               </select></label
             >

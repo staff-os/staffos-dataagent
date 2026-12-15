@@ -28,26 +28,29 @@ export function fieldChanges(old: Definition | undefined, next: Definition) {
   const changes: string[] = []
   if (!old) return [`首次发布，共 ${next.fields.length} 个字段`]
   if (JSON.stringify(old.preparation??null)!==JSON.stringify(next.preparation??null)) changes.push('调整数据准备规则')
-  if (old.source !== next.source || old.view !== next.view) changes.push('更换来源视图')
+  const replaced = old.source !== next.source || old.view !== next.view
+  const by = replaced ? 'name' : 'key'
+  if (replaced) changes.push(old.view===next.view?'更换主连接':'更换来源视图')
   if (JSON.stringify(old.join?.more ?? []) !== JSON.stringify(next.join?.more ?? []) || old.join?.source !== next.join?.source || JSON.stringify(old.join?.extra) !== JSON.stringify(next.join?.extra) || old.join?.view !== next.join?.view || old.join?.kind !== next.join?.kind
     || old.join?.leftKey !== next.join?.leftKey || old.join?.rightKey !== next.join?.rightKey) changes.push('调整视图关联')
   if (old.name !== next.name) changes.push(`${old.name} → ${next.name}`)
   if ((old.grain ?? '') !== (next.grain ?? '')) changes.push('调整每行代表的数据')
   for (const field of old.fields) {
-    const fresh = next.fields.find((f) => f.key === field.key)
+    const fresh = next.fields.find((f) => f[by] === field[by])
     if (!fresh) changes.push(`移除字段 · ${field.name}`)
     else {
+      if (fresh.key !== field.key) changes.push(`${field.name} · 来源列 ${field.key} → ${fresh.key}`)
       if (fresh.name !== field.name) changes.push(`${field.name} → ${fresh.name}`)
       if (fresh.type !== field.type) changes.push(`${field.name} · 类型发生变化`)
       if (fresh.role !== field.role) changes.push(`${field.name} · 角色发生变化`)
       if ((fresh.description ?? '') !== (field.description ?? '')) changes.push(`${field.name} · 说明有更新`)
-      if (old.relatedFields?.[field.key] !== next.relatedFields?.[field.key]) changes.push(`${field.name} · 来源字段变化`)
+      if (old.relatedFields?.[field.key] !== next.relatedFields?.[fresh.key]) changes.push(`${field.name} · 来源字段变化`)
     }
   }
   for (const fresh of next.fields) {
-    if (!old.fields.some((f) => f.key === fresh.key)) changes.push(`新增字段 · ${fresh.name}`)
+    if (!old.fields.some((f) => f[by] === fresh[by])) changes.push(`新增字段 · ${fresh.name}`)
   }
-  if (!changes.length && old.fields.some((f, i) => f.key !== next.fields[i]?.key)) changes.push('调整字段顺序')
+  if (old.fields.length===next.fields.length && old.fields.every(f=>next.fields.some(n=>n[by]===f[by])) && old.fields.some((f, i) => f[by] !== next.fields[i]?.[by])) changes.push('调整字段顺序')
   return changes
 }
 

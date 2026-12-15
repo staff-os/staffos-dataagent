@@ -1,15 +1,9 @@
 package io.staffos.dataagent;
 
 import java.io.IOException;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
-import java.time.Instant;
 import java.util.ArrayList;
-import java.util.HexFormat;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.UUID;
 import java.util.concurrent.Semaphore;
 
 import org.springframework.http.HttpStatus;
@@ -34,22 +28,19 @@ class FileIntake {
 		String action, String layout, String proof) {}
 	record Preview(List<String> sheets, int rows, List<Profile> columns, List<Sample> samples, List<Issue> issues,
 		int errors, String proof) {}
-	private record Ticket(long tenant, long user, String fingerprint, Instant expires) {}
-
-	private final LinkedHashMap<String, Ticket> tickets = new LinkedHashMap<>();
+	private final PreviewTickets tickets;
 	private final Semaphore slots = new Semaphore(2);
 	private final Metadata meta;
 	private final Datasets datasets;
 	private final FileSources files;
 	private final ObjectMapper mapper;
-	private final Clock clock;
 
 	FileIntake(Metadata meta, Datasets datasets, FileSources files, ObjectMapper mapper, Clock clock) {
 		this.meta = meta;
 		this.datasets = datasets;
 		this.files = files;
 		this.mapper = mapper;
-		this.clock = clock;
+		this.tickets = new PreviewTickets(clock);
 	}
 
 	Object execute(Actor actor, Options o, MultipartFile file, Runnable recheck) throws IOException {
@@ -85,16 +76,16 @@ class FileIntake {
 		}
 		var check = FileLayout.check(parsed, header, choices(o.layout()), actor.has("data:profile"));
 		if (preview || commit) {
-			var fingerprint = sha(mapper.writeValueAsBytes(List.of(o.engine(), o.name(), o.region(), o.channel(),
-				o.sheet(), header, check.choices(), sha(bytes))));
+			var fingerprint = PreviewTickets.sha(mapper.writeValueAsBytes(List.of(o.engine(), o.name(), o.region(), o.channel(),
+				o.sheet(), header, check.choices(), PreviewTickets.sha(bytes))));
 			if (preview) {
 				var samples = actor.has("data:preview") ? FileLayout.samples(parsed) : List.<Sample>of();
 				recheck.run();
-				var proof = check.errors() == 0 ? issue(actor, fingerprint) : null;
+				var proof = check.errors() == 0 ? tickets.issue(actor, fingerprint) : null;
 				return new Preview(sheets, parsed.snapshot().rows(), check.columns(), samples, check.issues(), check.errors(), proof);
 			}
 			if (check.errors() != 0) throw Metadata.conflict();
-			consume(actor, o.proof(), fingerprint);
+			tickets.consume(actor, o.proof(), fingerprint);
 		}
 		var staged = files.stageParsed(actor, FileLayout.project(parsed, check), o.region(), o.channel());
 		try {
@@ -130,31 +121,4 @@ class FileIntake {
 		}
 	}
 
-	private static String sha(byte[] data) {
-		try {
-			return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));
-		} catch (NoSuchAlgorithmException e) {
-			throw new IllegalStateException(e);
-		}
-	}
-
-	synchronized String issue(Actor actor, String fingerprint) {
-		var now = clock.instant();
-		tickets.values().removeIf(t -> !t.expires().isAfter(now));
-		var own = tickets.entrySet().stream().filter(e -> e.getValue().user() == actor.uid()
-			&& e.getValue().tenant() == actor.tenant()).toList();
-		if (own.size() >= 8) tickets.remove(own.get(0).getKey());
-		if (tickets.size() >= 256) tickets.remove(tickets.keySet().iterator().next());
-		String key = UUID.randomUUID().toString();
-		tickets.put(key, new Ticket(actor.tenant(), actor.uid(), fingerprint, now.plusSeconds(600)));
-		return key;
-	}
-
-	synchronized void consume(Actor actor, String proof, String fingerprint) {
-		var ticket = tickets.get(proof);
-		if (ticket == null || ticket.user() != actor.uid() || ticket.tenant() != actor.tenant()
-			|| !ticket.expires().isAfter(clock.instant()) || !ticket.fingerprint().equals(fingerprint))
-			throw Metadata.conflict();
-		tickets.remove(proof);
-	}
 }

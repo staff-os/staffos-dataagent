@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import SourceMigration from './SourceMigration.vue'
 import ModelVersions from './ModelVersions.vue'
 import ModelMap from './ModelMap.vue'
 import Acceleration from './Acceleration.vue'
@@ -66,6 +67,8 @@ async function inspect() {
     <ModelMap v-if="directory.canManage || directory.canPublish" :key="item.id+'@'+item.body.version"
       :directory="directory" :model="definition" :library="library" :id="item.id" :version="item.body.version" />
     <ModelVersions @done="emit('done',$event)" @revoked="emit('revoked')" :item="item" :directory="directory" @restore="emit('restore',$event)" @preview="emit('preview',$event)" />
+    <SourceMigration v-if="directory.canManage && directory.canProfile && definition.source!=='ledger'"
+      :key="'migrate-'+item.id+'-'+item.revision" :item="item" :directory="directory" @done="emit('done',$event)" @revoked="emit('revoked')" />
     <Acceleration v-if="directory.canAccelerate && definition.source !== 'ledger'" :key="item.id+'@'+item.body.version" :id="item.id" :version="item.body.version" :model="definition" :quality="directory.canProfile" @revoked="emit('revoked')" />
     <ExecutionPlan v-if="directory.canManage && directory.canProfile && directory.canPreview && definition.source !== 'ledger'"
       :key="item.id+'@'+item.body.version" :id="item.id" :version="item.body.version" :model="definition" @revoked="emit('revoked')" />

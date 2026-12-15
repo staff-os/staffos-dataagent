@@ -140,7 +140,7 @@ class FileIntakeTest {
 		var clock = org.mockito.Mockito.mock(Clock.class);
 		Instant now = Instant.parse("2026-06-30T00:00:00Z");
 		org.mockito.Mockito.when(clock.instant()).thenReturn(now);
-		var store = new FileIntake(null, null, files, json, clock);
+		var store = new PreviewTickets(clock);
 		String first = store.issue(owner, "file1");
 		assertThatThrownBy(() -> store.consume(actor(30, 6), first, "file1")).isInstanceOf(ResponseStatusException.class);
 		assertThatThrownBy(() -> store.consume(actor(31, 7), first, "file1")).isInstanceOf(ResponseStatusException.class);

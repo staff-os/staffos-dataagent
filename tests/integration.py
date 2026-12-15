@@ -319,11 +319,11 @@ def verify_center(call, slow_test, sql):
 
 
 def verify_file_connection(call, sql, origin):
-    def form(region="华东", content="金额,日期\n42,2026-12-09", **options):
+    def form(region="华东", content="金额,日期\n42,2026-12-09", title="CSV 验收", **options):
         boundary = "--dataagent-source-fixture"
         parts = [
             f'{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'
-            for key, value in dict(name="CSV 验收", engine="CSV", region=region, channel="线上", **options).items()
+            for key, value in dict(name=title, engine="CSV", region=region, channel="线上", **options).items()
         ]
         parts.append(f'{boundary}\r\nContent-Disposition: form-data; name="file"; filename="orders.csv"\r\n'
                      f"Content-Type: text/csv\r\n\r\n{content}\n\r\n")
@@ -702,6 +702,8 @@ def verify_file_connection(call, sql, origin):
     assert not accelerate("status")["batch"]
     print("PostgreSQL × CSV 关联、预览、复核、分类汇总与双侧依赖校验通过")
     print("StaffOS 文件导入权限、区域限制、类型解析和清理验证通过")
+    from migration_checks import verify_migrations
+    verify_migrations(call, form, sql, origin)
 
 
 def verify_join_models(call, sql):

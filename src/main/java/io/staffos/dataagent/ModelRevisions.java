@@ -77,10 +77,12 @@ class ModelRevisions {
 		var changes=new ArrayList<String>();
 		if (!before.name().equals(next.name())) changes.add("名称 · "+before.name()+" → "+next.name());
 		if (!Objects.equals(before.grain(),next.grain())) changes.add("业务粒度变更");
-		if (!before.source().equals(next.source()) || !before.view().equals(next.view())) changes.add("更换来源 · "+before.view()+" → "+next.view());
+		if (!before.view().equals(next.view())) changes.add("更换来源 · "+before.view()+" → "+next.view());
+		else if (!before.source().equals(next.source())) changes.add("更换主连接 · 视图名保持 "+next.view());
 		if (!Objects.equals(before.join(),next.join()) || !before.relatedFields().equals(next.relatedFields())) changes.add("关联表、条件或输出映射变更");
 		if (!Objects.equals(before.preparation(),next.preparation())) changes.add("数据准备规则变更");
-		if (!before.fields().stream().map(Field::key).toList().equals(next.fields().stream().map(Field::key).toList()))
+		var identity=identity(before,next);
+		if (!before.fields().stream().map(identity).toList().equals(next.fields().stream().map(identity).toList()))
 			changes.add("输出列或顺序变更");
 		var ref=asset.id()+"@"+asset.body().version();
 		var reports = actor.has("metric:read") ? meta.list(actor.tenant(),"release",Semantics.Release.class).stream()
@@ -95,12 +97,18 @@ class ModelRevisions {
 
 	private static String label(Semantics.Release r) { return r.spec().name()+" v"+r.version(); }
 
+	// 同一输入按物理键追踪改名，切换主来源时用模型内唯一的业务名称对齐，避免列号碰撞。
+	private static Function<Field,String> identity(Definition before, Definition next) {
+		return Objects.equals(before.source(), next.source()) && Objects.equals(before.view(), next.view()) ? Field::key : Field::name;
+	}
+
 	static List<Column> columns(Definition before, Definition next, List<Semantics.Release> reports) {
-		var old=before.fields().stream().collect(Collectors.toMap(Field::key,Function.identity()));
-		var fresh=next.fields().stream().collect(Collectors.toMap(Field::key,Function.identity()));
+		var identity=identity(before,next);
+		var old=before.fields().stream().collect(Collectors.toMap(identity,Function.identity()));
+		var fresh=next.fields().stream().collect(Collectors.toMap(identity,Function.identity()));
 		var keys=new LinkedHashSet<String>();
-		before.fields().forEach(f->keys.add(f.key()));
-		next.fields().forEach(f->keys.add(f.key()));
+		before.fields().forEach(f->keys.add(identity.apply(f)));
+		next.fields().forEach(f->keys.add(identity.apply(f)));
 		var list=new ArrayList<Column>();
 		var actual = Calculations.formulas(before).stream().collect(Collectors.toMap(Calculations.Formula::key, Function.identity()));
 		var changed = new HashSet<String>();
@@ -110,11 +118,17 @@ class ModelRevisions {
 		}
 		changed.addAll(actual.keySet());
 		var lineage = Calculations.lineage(before);
-		for (var key : keys) {
-			var a=old.get(key);
-			var b=fresh.get(key);
-			var diff = a==null ? "新增" : b==null ? "移除" :
+		for (var label : keys) {
+			var a=old.get(label);
+			var b=fresh.get(label);
+			if (a == null) {
+				list.add(new Column(b.key(),"新增",null,b,List.of()));
+				continue;
+			}
+			var key=a.key();
+			var diff = b==null ? "移除" :
 				!a.type().equals(b.type()) || a.role()!=b.role() ? "类型或角色变化" :
+				!a.key().equals(b.key()) ? "来源列变化" :
 				changed.contains(key) ? "计算规则变化" : !a.equals(b) ? "定义变化" : "相同";
 			var affected = new HashSet<>(Set.of(key));
 			lineage.forEach((target, inputs) -> {
@@ -136,7 +150,7 @@ class ModelRevisions {
 		return list;
 	}
 
-	private Observed observe(Actor actor, Definition d) {
+	Observed observe(Actor actor, Definition d) {
 		return datasets.use(actor,d,table -> {
 			var columns = new ArrayList<>(List.of("COUNT(*)"));
 			for (var f:d.fields()) {
@@ -154,7 +168,7 @@ class ModelRevisions {
 				for (var f:d.fields()) {
 					missing.put(f.key(),count-rs.getLong(offset++));
 					if (f.role()==Role.MEASURE) {
-						var sum=rs.getBigDecimal(offset++);
+						var sum=Explorer.aggregateValue(rs, offset++, table.engine()==Warehouse.Engine.HIVE);
 						if (sum!=null) sums.put(f.key(),sum.precision()+Math.abs((long)sum.scale())>150 ? sum.toString() : sum.toPlainString());
 					}
 				}

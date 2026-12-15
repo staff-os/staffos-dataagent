@@ -16,8 +16,8 @@ const title=computed(()=>props.target?'v'+props.target:'待发布草稿')
 const columns=computed(()=>analysis.value?.columns.filter(c=>!onlyChanged.value||c.change!=='相同')??[])
 const canReturn=computed(()=>props.directory.canManage&&props.directory.canRollback&&!props.review&&props.target&&props.target<current.value&&!props.blocked)
 function field(f?:Field){return f?[f.name,roles[f.role],f.type,f.description].filter(Boolean).join(' · '):'无'}
-function stats(o:Observed,k:string){
-  if(o.missing[k]===undefined)return '无'
+function stats(o:Observed,k?:string){
+  if(!k||o.missing[k]===undefined)return '无'
   return '空值 '+o.missing[k]+(o.sums[k]!==undefined?' · 合计 '+o.sums[k]:'')
 }
 let serial=0
@@ -79,10 +79,10 @@ async function run(action:'compareVersions'|'trialVersions'|'requestRollback'){
         <table>
           <thead><tr><th>字段与影响</th><th>当前 v{{current}}</th><th>{{title}}</th></tr></thead>
           <tbody>
-            <tr v-for="c in columns" :key="c.key">
-              <td><b :class="{risk:c.change!=='相同'}">{{c.key}} · {{c.change}}</b><p v-if="c.metrics.length">{{c.metrics.join('、')}}</p></td>
-              <td>{{field(c.before)}}<p v-if="trial">{{stats(trial.before,c.key)}}</p></td>
-              <td>{{field(c.after)}}<p v-if="trial">{{stats(trial.after,c.key)}}</p></td>
+            <tr v-for="c in columns" :key="[c.before?.key,c.after?.key].join('/')">
+              <td><b :class="{risk:c.change!=='相同'}">{{c.key}}<template v-if="c.before&&c.after&&c.before.key!==c.after.key"> → {{c.after.key}}</template> · {{c.change}}</b><p v-if="c.metrics.length">{{c.metrics.join('、')}}</p></td>
+              <td>{{field(c.before)}}<p v-if="trial">{{stats(trial.before,c.before?.key)}}</p></td>
+              <td>{{field(c.after)}}<p v-if="trial">{{stats(trial.after,c.after?.key)}}</p></td>
             </tr>
           </tbody>
         </table>

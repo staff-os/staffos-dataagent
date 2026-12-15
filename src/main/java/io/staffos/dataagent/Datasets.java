@@ -100,9 +100,9 @@ class Datasets {
 		FileSources.Snapshot file, DirectConnections.Settings direct, SourceWatch.Detail monitor, List<Metadata.Change<Credentials.Event>> credentials) {
 	}
 
-	record Command(String action, String id, int revision, Source source, Definition dataset, String view, DirectConnections.Input direct, Integer version, Integer minutes, SourceIntake.Batch batch, ModelRevisions.Request rollback) {
+	record Command(String action, String id, int revision, Source source, Definition dataset, String view, DirectConnections.Input direct, Integer version, Integer minutes, SourceIntake.Batch batch, ModelRevisions.Request rollback, SourceMigration.Request migration) {
 		Command(String action, String id, int revision, Source source, Definition dataset, String view, DirectConnections.Input direct, Integer version, Integer minutes) {
-			this(action, id, revision, source, dataset, view, direct, version, minutes, null, null);
+			this(action, id, revision, source, dataset, view, direct, version, minutes, null, null, null);
 		}
 
 		Command(String action, String id, int revision, Source source, Definition dataset, String view) {
@@ -170,7 +170,7 @@ class Datasets {
 		return sources(tenant).stream().filter(s -> s.id().equals(id)).findFirst().orElseThrow(SalesScope::denied).body();
 	}
 
-	private List<Field> fields(long tenant, String binding, String view) {
+	List<Field> fields(long tenant, String binding, String view) {
 		var physical = warehouse.use(tenant, binding, view, Table::fields);
 		return FileSources.isBinding(binding) ? files.fields(tenant, binding, physical) : physical;
 	}
@@ -525,7 +525,7 @@ class Datasets {
 		return use(tenant, sales(tenant), action);
 	}
 
-	private Definition validate(Actor actor, Definition d, boolean publishing) {
+	Definition validate(Actor actor, Definition d, boolean publishing) {
 		long tenant = actor.tenant();
 		checkDefinition(d);
 		if (d.preparation()!=null) {
