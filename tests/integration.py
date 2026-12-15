@@ -1843,6 +1843,9 @@ DATAAGENT_DIRECT_TARGETS=POSTGRESQL@warehouse:5432/postgres
         if benchmark:
             return benchmark(origin, sql)
         call = verify(origin)
+        if "--recovery" in sys.argv:
+            from recovery_check import run_check
+            return run_check(call, args)
         verify_dialog(call)
         verify_studies(call)
         verify_boards(call)

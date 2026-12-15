@@ -5,9 +5,9 @@
 交付包面向 Linux amd64 和支持 !reset 的 Docker Compose。压缩包外的 .sha256 文件校验整个包，解压目录中的 SHA256SUMS 校验每一项。仅在受信任的构建机运行打包脚本。部署包中不含用户配置、凭据或业务数据。
 
 ```sh
-sha256sum -c StaffOS-DataAgent-1.29.0-linux-amd64.tar.gz.sha256
-tar -xzf StaffOS-DataAgent-1.29.0-linux-amd64.tar.gz
-cd StaffOS-DataAgent-1.29.0-linux-amd64
+sha256sum -c StaffOS-DataAgent-1.30.0-linux-amd64.tar.gz.sha256
+tar -xzf StaffOS-DataAgent-1.30.0-linux-amd64.tar.gz
+cd StaffOS-DataAgent-1.30.0-linux-amd64
 sha256sum -c SHA256SUMS
 docker load -i images.tar
 docker compose -f compose.yaml -f deploy/offline.yaml config --quiet
@@ -28,10 +28,28 @@ docker compose ps
 
 ## 备份与恢复
 
-设置与部署一致的 COMPOSE_FILE 和项目名称，运行 `bash deploy/backup.sh /受控备份目录`。脚本在独立元数据库执行 pg_dump，检查归档目录后生成校验文件。按组织要求加密并限制备份目录访问。库含用户编号、权限、资产定义、历史和运行日志，勿上传公共仓库。分开管理只读分析库和密钥文件的备份。
+### 上传库和元数据库同批备份
+
+使用 Linux、Python 3.10 以上、本机 Docker Compose，在部署目录设置相同的 COMPOSE_FILE 和项目名称。需要可访问本项目的 Docker 容器。备份目标应是仓库外仅限运维人员的加密存储。先核对备份范围和可用空间，再执行以下命令。
 
 ```sh
-export RESTORE_IMAGE=staffos-dataagent-postgres:1.29.0
+umask 077
+bundle=$(bash deploy/backup.sh /受控备份目录 --with-files) || exit 1
+printf '%s\n' "$bundle"
+bash deploy/verify-restore.sh "$bundle"
+```
+
+1. 完整备份用 [PostgreSQL 导出快照](https://www.postgresql.org/docs/16/functions-admin.html#FUNCTIONS-SNAPSHOT-SYNCHRONIZATION) 和 [pg_dump 的快照参数](https://www.postgresql.org/docs/16/app-pgdump.html) 同步文件目录和元数据。只从当前服务的 `/app/files` 复制已登记、导入后只读的上传库。并发删除导致缺文件时整批失败，应重试。旧版文件无导入时摘要，创建备份时会提示数量。新版会把文件关闭后的 SHA-256 写入独立元数据库，在线读取和备份时分别核对。
+2. 最终目录包含 `metadata.dump`、`files/`、`inventory.json` 和校验文件。先写入临时目录，全部完成后改名。清单中的 API 镜像 ID 对应创建备份时的应用，涉及上传库时应独立保留该镜像。这里不复制个人物化结果、业务库、原始上传文件、IAM 投影、策略文件、直连密钥或部署凭据。备份含业务数据、用户编号、授权、历史与运行日志，禁止提交到代码仓库。校验值不能代替签名，请把打印的清单摘要独立保存到受控系统。
+3. 演练时应从可信来源取回此批备份。可设置 `RESTORE_INVENTORY_SHA256` 使用外部保存的清单摘要，`RESTORE_IMAGE` 指定本机同版本 PostgreSQL 镜像。演练使用无网络的临时数据库，检查资产、变更记录、直连密文结构、文件绑定及迁移。在另一个无网络、只读容器中打开上传库，核对清单、字段、行数、租户及区域渠道一致性。旧文件只能核对备份时摘要、结构和范围，无法追溯导入后的历史变动。容器需要足够临时内存，操作主机要保留校验所用的原始 API 镜像。不会拉取镜像。
+4. 需要迁移时，使用 `python3 deploy/recovery.py extract "$bundle" /新位置/files` 再次验证并提取到**不存在**的新目录，给服务 UID 10001 配置目录与文件读写权限。按下节流程把同批 `metadata.dump` 恢复至新库。恢复时暂停服务调度，在当前 IAM、授权策略、密钥和外部视图逐项验证后重建必要的物化结果。先核对模型、行列范围及关键指标，再切换。保留原库和原目录直到回退窗口结束。该命令不会执行切换。
+
+### 单独备份元数据
+
+不带 `--with-files` 的旧式 `bash deploy/backup.sh /受控备份目录` 只产生元数据库备份和校验值，缺少上传库，不能单独完整恢复含文件连接的部署。
+
+```sh
+export RESTORE_IMAGE=staffos-dataagent-postgres:1.30.0
 bash deploy/verify-restore.sh /受控备份目录/dataagent-时间戳.dump
 ```
 
@@ -55,6 +73,7 @@ bash deploy/verify-restore.sh /受控备份目录/dataagent-时间戳.dump
 - `python tests/integration.py` 校验隔离 PostgreSQL 和网关模拟，`python tests/integration.py --rollup` 另检预汇总及重启。包含模拟慢查询，结束后释放临时项目。
 - `python tests/benchmark.py 1800` 与 `python tests/benchmark.py 1800 --rollup` 分别运行明细和预汇总对照。使用 100 万合成事件，20 个隔离账号循环执行结构化查询和两张看板接口，每个用户每秒至多发起一次请求。前 3 次为该用户的冷访问，之后为持续访问。测量 HTTP 响应时间和错误数，不包括浏览器绘制。每 30 秒写入 target/performance*.json。计时结束后独立复算 10 项内置指标在两周、四个区域与渠道组合及合计上的 100 个数值。模型服务另用[问数评测](dialog.md)验证，不对共享推理服务施加并发压测。
 - 压测过程中查找对应临时项目的模拟网关本机端口，执行 `python tests/browser_perf.py 端口号`。脚本用 Chromium 依次模拟 20 个已登录账号，等待应用首页就绪后分别打开两张看板，测量点击至图表可见的时间。输出为 target/browser-perf.json。请勿将测试身份用于共享网关。
+- `python tests/integration.py --recovery` 在隔离库导入两份合成文件，再验证恢复、提取、错配、缺失、校验失败、外链和原目录保护。单元测试另验字段结构相同但内容不同的上传库。
 - 线上验收仍需业务部门核实实际指标、历史数据和试点用户授权，定期评估日志与元数据的保留周期，按组织要求归档。
 
 ## 后台调度授权

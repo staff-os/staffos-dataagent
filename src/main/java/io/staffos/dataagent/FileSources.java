@@ -63,7 +63,10 @@ class FileSources {
 	record Column(String key, String label, Kind kind) {
 	}
 
-	record Snapshot(Engine engine, String sheet, int rows, List<Column> columns) {
+	record Snapshot(Engine engine, String sheet, int rows, List<Column> columns, String checksum) {
+		Snapshot(Engine engine, String sheet, int rows, List<Column> columns) {
+			this(engine, sheet, rows, columns, null);
+		}
 	}
 
 	record Parsed(Snapshot snapshot, List<List<String>> rows, List<Integer> numbers) {
@@ -109,7 +112,16 @@ class FileSources {
 	}
 
 	<T> T use(long tenant, String binding, String view, Function<Table, T> query) {
-		if (!VIEW.equals(view) || snapshot(tenant, binding) == null) throw SalesScope.denied();
+		var source = snapshot(tenant, binding);
+		if (!VIEW.equals(view) || source == null) throw SalesScope.denied();
+		try {
+			var file = root.resolve(binding + ".mv.db");
+			if (!Files.isRegularFile(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+				|| source.checksum() != null && !source.checksum().equals(checksum(file)))
+				throw new Warehouse.ConnectionUnavailable();
+		} catch (IOException e) {
+			throw new Warehouse.ConnectionUnavailable();
+		}
 		try (var conn = DriverManager.getConnection(url(binding) + ";IFEXISTS=TRUE;ACCESS_MODE_DATA=r", "sa", "")) {
 			var jdbc = new JdbcTemplate(new SingleConnectionDataSource(conn, true));
 			jdbc.setQueryTimeout(15);
@@ -142,7 +154,26 @@ class FileSources {
 			discard(key);
 			throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
 		}
-		return new Staged(key, parsed.snapshot());
+		try {
+			var spec = parsed.snapshot();
+			String hash = checksum(root.resolve(key + ".mv.db"));
+			return new Staged(key, new Snapshot(spec.engine(), spec.sheet(), spec.rows(), spec.columns(), hash));
+		} catch (IOException e) {
+			discard(key);
+			throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+		}
+	}
+
+	// 摘要取自关闭后的只读 H2 文件，不能用用户上传前的原始文件摘要替代。
+	static String checksum(Path path) throws IOException {
+		try (var input = Files.newInputStream(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+			var sha = java.security.MessageDigest.getInstance("SHA-256");
+			byte[] buffer = new byte[65536];
+			for (int n; (n = input.read(buffer)) != -1;) sha.update(buffer, 0, n);
+			return java.util.HexFormat.of().formatHex(sha.digest());
+		} catch (java.security.NoSuchAlgorithmException e) {
+			throw new IllegalStateException(e);
+		}
 	}
 
 	void register(Actor actor, Staged staged) {

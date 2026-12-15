@@ -107,6 +107,34 @@ class FileIntakeTest {
 	}
 
 	@Test
+	void rejectsSameShapeSwappedContentAtReadAndRestore(@org.junit.jupiter.api.io.TempDir java.nio.file.Path root) throws Exception {
+		var owner = actor(51, 2);
+		var left = files.stage(owner, Engine.CSV, "a.csv",
+			new java.io.ByteArrayInputStream("金额\n150".getBytes(StandardCharsets.UTF_8)), 1, "华东", "线上");
+		var right = files.stage(owner, Engine.CSV, "b.csv",
+			new java.io.ByteArrayInputStream("金额\n999".getBytes(StandardCharsets.UTF_8)), 1, "华东", "线上");
+		meta.atomic(() -> { files.register(owner, left); return true; });
+		try {
+			var spec = new FileRecovery.Entry(owner.tenant(), left.key(), 1,
+				List.of(new FileRecovery.Column("col_1", Kind.NUMBER)), left.snapshot().checksum());
+			var expected = json.writeValueAsBytes(spec);
+			var src = files.directory().resolve(left.key() + ".mv.db");
+			var swap = files.directory().resolve(right.key() + ".mv.db");
+			var copy = java.nio.file.Files.copy(src, root.resolve(src.getFileName()));
+			FileRecovery.verify(root, new java.io.ByteArrayInputStream(expected));
+			assertThat(files.use(owner.tenant(), left.key(), "imported", Warehouse.Table::fields)).isNotEmpty();
+			java.nio.file.Files.copy(swap, copy, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+			assertThatThrownBy(() -> FileRecovery.verify(root, new java.io.ByteArrayInputStream(expected))).isInstanceOf(IllegalStateException.class);
+			java.nio.file.Files.copy(swap, src, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+			assertThatThrownBy(() -> files.use(owner.tenant(), left.key(), "imported", Warehouse.Table::fields))
+				.isInstanceOf(Warehouse.ConnectionUnavailable.class);
+		} finally {
+			meta.atomic(() -> { files.delete(owner, left.key()); return true; });
+			files.discard(right.key());
+		}
+	}
+
+	@Test
 	void ticketExpiresIsBoundToUserAndAllowsOnlyOneCommit() {
 		var owner = actor(30, 7);
 		var clock = org.mockito.Mockito.mock(Clock.class);

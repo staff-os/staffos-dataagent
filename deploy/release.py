@@ -11,7 +11,7 @@ import tarfile
 import tempfile
 from zipfile import ZipFile
 
-VERSION = "1.29.0"
+VERSION = "1.30.0"
 LABEL = "StaffOS-DataAgent-" + VERSION + "-linux-amd64"
 FILES = [
     "compose.yaml",
@@ -29,6 +29,7 @@ FILES = [
     "deploy/metadata.sql",
     "deploy/rollup.sql",
     "deploy/backup.sh",
+    "deploy/recovery.py",
     "deploy/verify-restore.sh",
     "deploy/portal-pilot.yaml",
     "deploy/file-sources.yaml",

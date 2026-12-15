@@ -20,3 +20,11 @@ docs/analytics/server-qwen3.md
 docs/review/
 
 .iam-view/
+
+# 文件快照和独立元数据库备份不可提交
+*.mv.db
+*.trace.db
+*.dump
+*.dump.sha256
+dataagent-????????T??????Z-*/
+.incomplete-*/
