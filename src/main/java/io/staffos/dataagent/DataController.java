@@ -20,6 +20,7 @@ import io.staffos.dataagent.StaffAccess.Policy;
 
 @RestController
 class DataController {
+	private final ModelRevisions revisions;
 	private final SourceIntake intake;
 	private final Credentials credentials;
 	private final SourceInventory inventory;
@@ -32,7 +33,8 @@ class DataController {
 	private final Warehouse warehouse;
 	private final FileSources files;
 
-	DataController(Metadata meta, StaffAccess access, Datasets datasets, Warehouse warehouse, FileSources files, RefreshPlans plans, SourceInventory inventory, ServiceSchedules schedules, ServiceIdentity identity, SourceIntake intake, Credentials credentials) {
+	DataController(Metadata meta, StaffAccess access, Datasets datasets, Warehouse warehouse, FileSources files, RefreshPlans plans, SourceInventory inventory, ServiceSchedules schedules, ServiceIdentity identity, SourceIntake intake, Credentials credentials, ModelRevisions revisions) {
+		this.revisions = revisions;
 		this.intake = intake;
 		this.credentials = credentials;
 		this.schedules = schedules;
@@ -66,6 +68,7 @@ class DataController {
 		boolean authorize = actor.steward() && actor.has("access:manage");
 		var result = new LinkedHashMap<String, Object>();
 		result.put("canManage", manage);
+		result.put("canRollback",manage && identity.enabled());
 		result.put("canSchedule", manage && actor.has("data:profile") && actor.has("data:preview") && actor.has("data:accelerate") && files.enabled() && identity.enabled());
 		result.put("canAccelerate", actor.has("data:accelerate") && actor.has("data:preview") && files.enabled());
 		result.put("canDirectConnect", manage && datasets.canDirect());
@@ -157,6 +160,12 @@ class DataController {
 	Object manage(@RequestBody Datasets.Command command, HttpServletRequest request) {
 		var actor = access.actor(request);
 		actor.require("data:read");
+		if ("compareVersions".equals(command.action()) || "trialVersions".equals(command.action())) {
+			actor.manage("data:manage");
+			var result = revisions.compare(actor,command.id(),command.revision(),command.version(),"trialVersions".equals(command.action()));
+			confirm(request,actor);
+			return result;
+		}
 		if ("previewIntake".equals(command.action()) || "applyIntake".equals(command.action()))
 			return intake.handle(actor, command.batch(), "applyIntake".equals(command.action()), () -> confirm(request, actor));
 		if ("checkCredential".equals(command.action()) || "rotateCredential".equals(command.action()))
@@ -172,6 +181,12 @@ class DataController {
 	Object publish(@RequestBody Datasets.Review command, HttpServletRequest request) {
 		var actor = access.actor(request);
 		actor.require("data:read");
+		if ("compareVersions".equals(command.action()) || "trialVersions".equals(command.action())) {
+			actor.manage("data:publish");
+			var result = revisions.compare(actor,command.id(),command.revision(),command.version(),"trialVersions".equals(command.action()));
+			confirm(request,actor);
+			return result;
+		}
 		if ("preflight".equals(command.action())) {
 			var result = datasets.preflight(actor, command);
 			confirm(request, actor);

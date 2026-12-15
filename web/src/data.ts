@@ -14,7 +14,8 @@ export interface Definition {
   join?: Relation
   relatedFields?: Record<string, string>
 }
-export interface Dataset { draft?: Definition; published?: Definition; version: number; submittedBy?: number; retired?: boolean }
+export interface Rollback {from:number;target:number;reason:string;isolate:boolean;applicant:number;requested:string;scheduled:boolean;impact:ModelImpact}
+export interface Dataset { rollback?:Rollback;draft?: Definition; published?: Definition; version: number; submittedBy?: number; retired?: boolean }
 export interface Version { ref: string; name: string; fields: Field[]; legacy: boolean }
 export interface DirectSettings {
   engine: string; host: string; port: number; database: string; schema: string
@@ -48,7 +49,7 @@ export interface Policy {
 }
 export interface Directory {
   alerts?: Record<string,string>
-  canSchedule:boolean; canAccelerate:boolean; canProfile: boolean; canManage: boolean; canAuthorize: boolean; canPreview: boolean; canPublish: boolean; canImport: boolean; canDirectConnect: boolean
+  canRollback:boolean;canSchedule:boolean; canAccelerate:boolean; canProfile: boolean; canManage: boolean; canAuthorize: boolean; canPreview: boolean; canPublish: boolean; canImport: boolean; canDirectConnect: boolean
   importScope: Pick<Policy, 'regions' | 'channels'>
   bindings: { key: string; engine: string; schema: string; views: string[] }[]
   sources: Asset<Source>[]

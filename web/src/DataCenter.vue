@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import VersionGate from './catalog/VersionGate.vue'
 import ModelPreflight from './catalog/ModelPreflight.vue'
 import ServiceDesk from './catalog/ServiceDesk.vue'
 import SourceBrowser from './catalog/SourceBrowser.vue'
@@ -179,13 +180,12 @@ const rightKeys = computed(() => {
 const results = computed(
   () =>
     directory.value?.datasets.filter((d) => {
-      const def = d.body.draft ?? d.body.published
       return (
-        def &&
-        [def.name, def.view, ...def.fields.map((f) => f.name + ' ' + f.key)]
-          .join(' ')
-          .toLowerCase()
-          .includes(keyword.value.trim().toLowerCase()) &&
+        [d.body.draft,d.body.published].some(def => def &&
+          [def.name, def.view, ...def.fields.map((f) => f.name + ' ' + f.key)]
+            .join(' ')
+            .toLowerCase()
+            .includes(keyword.value.trim().toLowerCase())) &&
         (!sourceFilter.value || [d.body.draft,d.body.published].some(x => x && (x.source===sourceFilter.value || x.join?.source===sourceFilter.value || x.join?.extra?.some(a=>a.source===sourceFilter.value)||x.preparation?.append.some(a=>a.source===sourceFilter.value)))) &&
         (!state.value || (state.value === 'open' ? !!d.body.version && !d.body.retired : d.body.submittedBy != null || hasChanges(d)))
       )
@@ -563,6 +563,7 @@ function loadImpact() {
 function review(action: string) {
   const item = reviewing.value
   if (!item) return
+  if (action==='approve' && item.body.rollback && !window.confirm('将 v'+item.body.rollback.target+' 的定义发布为 v'+(item.body.version+1)+'，'+(item.body.rollback.isolate?'同时停用原版并中断其全部引用':'保留原版和现有引用')+'。确认批准？')) return
   if (action === 'retire' && !window.confirm('停用后，引用这个版本的指标与作品将无法取数。确定停用？')) return
   perform(async () => {
     await api('data/publish', {
@@ -748,11 +749,11 @@ perform(refresh).then(() => {
             <td>{{ (d.body.published ?? d.body.draft)?.fields.length }}</td>
             <td>
               {{ d.body.version ? (d.body.retired ? '已停用 v' : '已发布 v') + d.body.version : '草稿'
-              }}<span v-if="d.body.submittedBy != null"> · 待复核</span><span v-else-if="d.body.version && hasChanges(d)"> · 有修改</span>
+              }}<span v-if="d.body.rollback"> · 待回滚至 v{{d.body.rollback.target}} 定义</span><span v-else-if="d.body.submittedBy != null"> · 待复核</span><span v-else-if="d.body.version && hasChanges(d)"> · 有修改</span>
             </td>
             <td>
               <button v-if="d.body.version && !d.body.retired && directory.canPreview" @click="show(d)">预览</button>
-              <button v-if="d.id !== 'sales' && directory.canManage" @click="edit(d)">编辑</button>
+              <button v-if="d.id !== 'sales' && directory.canManage" :disabled="!!d.body.rollback" @click="edit(d)">编辑</button>
               <button v-if="d.id !== 'sales' && directory.canPublish && (d.body.submittedBy != null || d.body.version)" @click="openReview(d)">检查与发布</button>
               <button v-if="!d.body.version && directory.canManage" @click="remove(d)">删除</button>
             </td>
@@ -770,7 +771,7 @@ perform(refresh).then(() => {
       :library="library"
       :item="detail"
       @preview="show(detail,$event)"
-      @restore="restoreVersion(detail,$event)"
+      @restore="restoreVersion(detail,$event)" @done="connectionDone"
       @metrics="emit('metrics', $event)"
       @revoked="revoked"
     />
@@ -874,15 +875,22 @@ perform(refresh).then(() => {
               <ul v-if="reviewChanges.length"><li v-for="change in reviewChanges" :key="change">{{ change }}</li></ul>
               <p v-else>字段与上一版一致</p>
               <ul><li v-for="f in reviewing.body.draft.fields" :key="f.key">{{ f.name }} · {{ f.key }} · {{ roles[f.role] }}</li></ul>
-              <p>旧版本继续按原授权执行。请核对受影响作品后再迁移。</p>
+              <p v-if="!reviewing.body.rollback">旧版本继续按原授权执行。请核对受影响作品后再迁移。</p>
             </div>
+            <div v-if="reviewing.body.rollback" class="review">
+              <b>回滚复核 · 恢复 v{{reviewing.body.rollback.target}} 为 v{{reviewing.body.version+1}}</b>
+              <p>原因 · {{reviewing.body.rollback.reason}}</p>
+              <p v-if="reviewing.body.rollback.isolate" role="alert">同时停用 v{{reviewing.body.version}}，仍引用它的内容会停止取数。</p>
+              <p v-else>原版继续服务，已有引用不变。新版本须单独授权。</p>
+            </div>
+            <VersionGate v-if="reviewing.body.version" :item="reviewing" :directory="directory" review @revoked="revoked" />
             <ModelPreflight v-if="directory.canProfile" :id="reviewing.id" :revision="reviewing.revision" @revoked="revoked"/>
             <div class="actions">
               <button @click="review('reject')">退回草稿</button>
               <button class="primary" @click="review('approve')">批准发布</button>
             </div>
           </template>
-          <template v-if="retireVersions.length">
+          <template v-if="retireVersions.length && !reviewing.body.rollback">
             <label>要停用的版本
               <select v-model="versionToRetire" @change="loadImpact">
                 <option value="">选择版本</option>

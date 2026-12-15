@@ -719,6 +719,79 @@ def verify_preparation(call, sql, origin):
     call("data/preview",ref,"manager",403)
     manage("enableSource",id=src["retail"],revision=2)
     print("追加、类型转换、同渠道最新去重、隐藏业务键投影、指标/快照及页面复验通过")
+    verify_rollback(call, src, ident, d, origin)
+
+
+def verify_rollback(call, sources, ident, original, origin):
+    from sidebar import navigate
+    def model(action, revision, status=200, sid="manager", **kwargs):
+        route="data/publish" if action in ("approve","retire","reject") else "data/manage"
+        return call(route,dict(action=action,revision=revision,id=ident,**kwargs),sid,status)
+    # 第二版只保留主表并撤去空值过滤和去重，用于两版直读对账。
+    bad = dict(original, name="销售补录待恢复", fields=[f for f in original["fields"] if f["key"]!="stamp"],
+               preparation=dict(append=[],steps=[original["preparation"]["steps"][3]],keys=[]))
+    model("submit", 2, dataset=bad)
+    compare=model("compareVersions",3)
+    assert compare["impact"]["metrics"]==1
+    assert next(c for c in compare["columns"] if c["key"]=="pay")["metrics"]
+    assert next(c for c in compare["columns"] if c["key"]=="stamp")["change"]=="移除"
+    assert model("approve",3,sid="reviewer")["body"]["version"]==2
+    model("trialVersions",3,409,version=1)
+    model("compareVersions",4,403,sid="member",version=1)
+    trial = model("trialVersions",4,version=1)
+    assert (trial["before"]["rows"],trial["after"]["rows"]) == (5,4)
+    assert [float(trial[x]["sums"]["pay"]) for x in ["before","after"]] == [56,51]
+    request = dict(version=1,rollback=dict(reason="回退误删的补录与去重规则",isolate=True))
+    model("requestRollback",4,400,**request,dataset=bad)
+    model("requestRollback",4,400,version=1,rollback=dict(reason="",isolate=True))
+    model("requestRollback",4,sid="reviewer",**request)
+    model("approve",5,403,sid="reviewer")
+    model("save",5,409,dataset=bad)
+    model("retire",5,409,sid="reviewer",version=1)
+    # 拒绝后清除回滚意图，保证不会悄悄留下覆盖当前版本的草稿。
+    with sync_playwright() as driver:
+        browser=driver.chromium.launch()
+        page=browser.new_page(viewport={"width":1450,"height":1000})
+        page.context.add_cookies([dict(name="STAFFOS_SID",value="manager",url=origin)])
+        page.goto(origin+"/apps/analytics/")
+        navigate(page,"数据模型")
+        page.get_by_placeholder("搜索数据模型").fill("销售补录待恢复")
+        versions=page.locator(".versions")
+        versions.locator("summary").first.click()
+        gate=versions.locator(".gate")
+        gate.get_by_role("button",name="变更影响预演").click()
+        gate.get_by_role("button",name="两版数据试算").click()
+        expect(gate).to_contain_text("当前 5 行 → 候选 4 行",timeout=15000)
+        gate.scroll_into_view_if_needed()
+        page.screenshot(path="target/version-trial.png",animations="disabled")
+        browser.close()
+    # 由另一人重新申请，来源变化后旧复核不得生效。
+    # 当前复核身份是唯一发布人，隔离网关另设第二名复核者，仅用于演练。
+    rejected=model("reject",5,sid="secondreview")
+    assert rejected["body"]["draft"]==rejected["body"]["published"]
+    model("requestRollback",6,**request)
+    for action,rev in [("disableSource",3),("enableSource",4)]:
+        call("data/manage",dict(action=action,id=sources["retail"],revision=rev),"manager")
+    model("approve",7,409,sid="reviewer")
+    model("reject",7,sid="reviewer")
+    grant = dict(subject="USER",member=104,enabled=True,regions=["华东"],channels=["线上"],
+                 metrics=["NET","PAID","REFUND"],dimensions=["REGION","CHANNEL"],datasets=[],modelFields={ident+"@2":["pay"]})
+    call("data/access",dict(revision=3,policy=grant),"manager")
+    model("requestRollback",8,**request)
+    call("data/access",dict(revision=4,policy=dict(grant,modelFields={ident+"@2":["code"]})),"manager")
+    model("approve",9,409,sid="reviewer")
+    model("reject",9,sid="reviewer")
+    model("requestRollback",10,**request)
+    recovered=model("approve",11,sid="reviewer")
+    assert recovered["body"]["version"]==3 and recovered["body"]["published"]["name"]==original["name"]
+    model("approve",11,409,sid="reviewer")
+    audit=model("compareVersions",12,version=1)["history"][0]
+    assert audit["request"]["isolate"] and audit["version"]==3 and audit["reviewer"]==105
+    call("data/preview",dict(id=ident,version=2),"manager",403)
+    assert len(call("data/preview",dict(id=ident,version=3),"manager")["rows"])==4
+    call("data/access",dict(revision=5,policy=dict(grant,enabled=False)),"manager")
+    print("变更影响、两版直读对账、回滚双人复核、来源及同量授权漂移、故障版隔离与审计通过")
+
 
 
 def verify_direct_connection(call, password, sql, origin):
@@ -1307,9 +1380,21 @@ def integration(directory, benchmark=None, rollup=False, offline=False):
     root = Path(directory).relative_to(Path.cwd()).as_posix()
     Path(directory, "files").mkdir()
     docker = ["docker"] if shutil.which("docker") else ["wsl", "-d", "Ubuntu-24.04", "--", "docker"]
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
+    # 避开宿主机与 WSL 的临时出站端口，并在两侧确认本地端口可绑定。
+    for _ in range(24):
+        port = 22000 + secrets.randbelow(8000)
+        with socket.socket() as sock:
+            try:
+                sock.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+        # 镜像网络的两个系统共用端口，Windows 探测套接字必须先释放。
+        if docker[0]=="wsl" and subprocess.run(docker[:-1]+["python3","-c",
+                f"import socket; socket.socket().bind(('127.0.0.1',{port}))"],capture_output=True).returncode:
+            continue
+        break
+    else:
+        raise RuntimeError("隔离测试找不到可用的本地端口")
     origin = f"http://127.0.0.1:{port}"
     password = secrets.token_hex(16)
     metadata_password = secrets.token_hex(16)
@@ -1318,7 +1403,7 @@ def integration(directory, benchmark=None, rollup=False, offline=False):
         f"POSTGRES_PASSWORD={secrets.token_hex(20)}\nMETADATA_PASSWORD={metadata_password}\n", encoding="utf8"
     )
     policy = json.loads(Path("deploy/policy.example.json").read_text(encoding="utf8"))
-    policy.extend(dict(policy[0], userId=uid, deniedRegions=[]) for uid in [103, 105])
+    policy.extend(dict(policy[0], userId=uid, deniedRegions=[]) for uid in [103, 105, 107])
     Path(directory, "connections.json").write_text(
         json.dumps(
             [

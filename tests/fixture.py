@@ -5,7 +5,7 @@ import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
-USERS = {"candidate": 106, "unassigned": 102, "manager": 103, "member": 104, "reviewer": 105}
+USERS = {"candidate": 106, "unassigned": 102, "manager": 103, "member": 104, "reviewer": 105, "secondreview":107}
 
 
 USERS.update({"load" + str(i): 201 + i for i in range(20)})
@@ -32,7 +32,7 @@ class Fixture(BaseHTTPRequestHandler):
         perms = ["entry", "catalog:read", "dashboard:render"]
         if sid != "viewer":
             perms += ["query:run", "chat:ask"]
-        if sid in ("candidate", "manager", "member", "reviewer", "nodata") or sid.startswith("load"):
+        if sid in ("candidate", "manager", "member", "reviewer", "secondreview", "nodata") or sid.startswith("load"):
             perms += [
                 "data:read",
                 "data:preview",
@@ -74,7 +74,7 @@ class Fixture(BaseHTTPRequestHandler):
             perms.append("data:import")
         if sid == "missing":
             perms.remove("entry")
-        if sid == "reviewer":
+        if sid in ("reviewer", "secondreview"):
             perms.append("data:publish")
         data = {
             "user": {

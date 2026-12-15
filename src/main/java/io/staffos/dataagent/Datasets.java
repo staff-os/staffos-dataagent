@@ -58,7 +58,11 @@ class Datasets {
 		}
 	}
 
-	record Dataset(Definition draft, Definition published, int version, Long submittedBy, Boolean retired) {
+	record Dataset(Definition draft, Definition published, int version, Long submittedBy, Boolean retired,
+			@JsonInclude(JsonInclude.Include.NON_NULL) ModelRevisions.Rollback rollback) {
+		Dataset(Definition draft, Definition published, int version, Long submittedBy, Boolean retired) {
+			this(draft,published,version,submittedBy,retired,null);
+		}
 		Dataset {
 			retired = Boolean.TRUE.equals(retired);
 		}
@@ -76,7 +80,7 @@ class Datasets {
 	record Review(String action, String id, int revision, Integer version) {
 	}
 
-	record Impact(long metrics, long studies, long boards, long subscriptions, long policies) {
+	record Impact(long metrics, long studies, long boards, long subscriptions, long policies, String signature) {
 	}
 
 	enum CheckState {
@@ -96,9 +100,9 @@ class Datasets {
 		FileSources.Snapshot file, DirectConnections.Settings direct, SourceWatch.Detail monitor, List<Metadata.Change<Credentials.Event>> credentials) {
 	}
 
-	record Command(String action, String id, int revision, Source source, Definition dataset, String view, DirectConnections.Input direct, Integer version, Integer minutes, SourceIntake.Batch batch) {
+	record Command(String action, String id, int revision, Source source, Definition dataset, String view, DirectConnections.Input direct, Integer version, Integer minutes, SourceIntake.Batch batch, ModelRevisions.Request rollback) {
 		Command(String action, String id, int revision, Source source, Definition dataset, String view, DirectConnections.Input direct, Integer version, Integer minutes) {
-			this(action, id, revision, source, dataset, view, direct, version, minutes, null);
+			this(action, id, revision, source, dataset, view, direct, version, minutes, null, null);
 		}
 
 		Command(String action, String id, int revision, Source source, Definition dataset, String view) {
@@ -613,6 +617,7 @@ class Datasets {
 				}
 				yield Map.of("deleted", true);
 			}
+			case "requestRollback" -> requestRollback(actor,command);
 			case "restoreVersion" -> {
 				if (command.version() == null || command.dataset() != null || command.source() != null || command.direct() != null
 					|| command.view() != null || "sales".equals(command.id())) throw SalesPlan.invalid();
@@ -630,6 +635,7 @@ class Datasets {
 				var body = validate(actor, command.dataset(), submit);
 				var old = command.id() == null ? new Dataset(null, null, 0, null, false)
 					: meta.require(tenant, "dataset", command.id(), Dataset.class).body();
+				if (old.rollback()!=null) throw Metadata.conflict();
 				if (submit && !label(body.grain())) throw SalesPlan.invalid();
 				yield meta.save(actor, "dataset", command.id(), command.revision(),
 					new Dataset(body, old.published(), old.version(), submit ? actor.uid() : null, old.retired()));
@@ -769,20 +775,75 @@ class Datasets {
 		if (version < 1 || version > item.body().version()) throw SalesPlan.invalid();
 		if (version != item.body().version() && meta.find(actor.tenant(), "dataset-release", item.id() + "@" + version, Release.class).isEmpty())
 			throw Metadata.conflict();
-		long tenant = actor.tenant();
-		var ref = item.id() + "@" + version;
-		Set<String> metrics = meta.list(tenant, "release", Semantics.Release.class).stream().map(Asset::body)
-			.filter(r -> item.id().equals(r.spec().dataset()) && version == r.spec().version())
-			.map(Semantics.Release::key).collect(Collectors.toSet());
-		long studies = meta.list(tenant, "study", Studies.Notebook.class).stream().map(Asset::body)
-			.filter(s -> s.steps().stream().anyMatch(step -> metrics.contains(step.query().metric()))).count();
-		long boards = meta.list(tenant, "board", Boards.Board.class).stream().map(Asset::body)
-			.filter(b -> b.tiles().stream().anyMatch(tile -> metrics.contains(tile.metric()))).count();
-		long subscriptions = meta.list(tenant, "subscription", Reports.Subscription.class).stream().map(Asset::body)
-			.filter(s -> metrics.contains(s.template().metric())).count();
-		long policies = meta.list(tenant, "policy", StaffAccess.Policy.class).stream().map(Asset::body)
-			.filter(p -> p.enabled() && (p.datasets().contains(ref) || p.modelFields().containsKey(ref))).count();
-		return new Impact(metrics.size(), studies, boards, subscriptions, policies);
+		return dependencies(actor.tenant(),item.id(),version);
+	}
+
+	Impact dependencies(long tenant,String id,int version) {
+		var ref = id + "@" + version;
+		var stamps = new java.util.TreeSet<String>();
+		var metrics = new java.util.HashSet<String>();
+		for (var a:meta.list(tenant,"release",Semantics.Release.class)) {
+			var spec=a.body().spec();
+			if (id.equals(spec.dataset()) && spec.version()==version) {
+				metrics.add(a.body().key());
+				stamps.add("metric:"+a.id()+":"+a.revision());
+			}
+		}
+		long studies = watchAssets(tenant,stamps,"study",Studies.Notebook.class,
+			s -> s.steps().stream().anyMatch(step -> metrics.contains(step.query().metric())));
+		long boards = watchAssets(tenant,stamps,"board",Boards.Board.class,
+			b -> b.tiles().stream().anyMatch(tile -> metrics.contains(tile.metric())));
+		long subscriptions = watchAssets(tenant,stamps,"subscription",Reports.Subscription.class,
+			s -> metrics.contains(s.template().metric()));
+		long policies = watchAssets(tenant,stamps,"policy",StaffAccess.Policy.class,
+			p -> p.enabled() && (p.datasets().contains(ref) || p.modelFields().containsKey(ref)));
+		meta.find(tenant,ServiceSchedules.KIND,ref,ServiceSchedules.Plan.class)
+			.ifPresent(a -> stamps.add("schedule:"+a.body().grant()+":"+a.body().reviewer()));
+		// 依赖数量相同也可能是另一份授权，复核时一并比对版本指纹。
+		try {
+			var bytes = String.join("\n",stamps).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+			var signature = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
+			return new Impact(metrics.size(),studies,boards,subscriptions,policies,signature);
+		} catch (java.security.NoSuchAlgorithmException impossible) {
+			throw new IllegalStateException(impossible);
+		}
+	}
+
+	private <T> long watchAssets(long tenant, Set<String> stamps, String kind, Class<T> type, java.util.function.Predicate<T> match) {
+		long count=0;
+		for (var a:meta.list(tenant,kind,type)) {
+			if (match.test(a.body())) {
+				count++;
+				stamps.add(kind+":"+a.id()+":"+a.revision());
+			}
+		}
+		return count;
+	}
+
+	private Asset<Dataset> requestRollback(Actor actor, Command c) {
+		if (config.demo()) throw SalesScope.denied();
+		if (c.rollback()==null || !label(c.rollback().reason()) || c.id()==null || c.version()==null || c.version()<1
+			|| c.source()!=null || c.direct()!=null || c.dataset()!=null || c.view()!=null || c.batch()!=null) throw SalesPlan.invalid();
+		var asset=meta.require(actor.tenant(),"dataset",c.id(),Dataset.class);
+		var old=asset.body();
+		if (asset.revision()!=c.revision() || old.version()<=c.version() || old.submittedBy()!=null || old.retired()
+			|| old.draft()!=null && !old.draft().equals(old.published())) throw Metadata.conflict();
+		var target=validate(actor,published(actor,asset.id(),c.version()),true);
+		var request=new ModelRevisions.Rollback(old.version(),c.version(),c.rollback().reason(),c.rollback().isolate(),
+			actor.uid(),clock.instant(),revisions(actor.tenant(),target),dependencies(actor.tenant(),asset.id(),old.version()),
+			ModelRevisions.scheduled(meta,actor.tenant(),asset.id()+"@"+old.version()));
+		return meta.save(actor,"dataset",asset.id(),asset.revision(),new Dataset(target,old.published(),old.version(),actor.uid(),false,request));
+	}
+
+	private void verifyRollback(Actor actor, Asset<Dataset> asset) {
+		var item=asset.body();
+		var plan=item.rollback();
+		if (plan==null) return;
+		var target=published(actor,asset.id(),plan.target());
+		if (plan.from()!=item.version() || !item.draft().equals(target) || item.retired()
+			|| !java.util.Objects.equals(plan.pins(),revisions(actor.tenant(),target))
+			|| !plan.impact().equals(dependencies(actor.tenant(),asset.id(),item.version()))
+			|| plan.scheduled()!=ModelRevisions.scheduled(meta,actor.tenant(),asset.id()+"@"+item.version())) throw Metadata.conflict();
 	}
 
 	Asset<Dataset> review(Actor actor, Review command) {
@@ -794,6 +855,7 @@ class Datasets {
 		var current = item.body();
 		if (item.revision() != command.revision()) throw Metadata.conflict();
 		if ("retire".equals(command.action())) {
+			if (current.rollback()!=null) throw Metadata.conflict();
 			if (command.version() == null || command.version() < 1) throw SalesPlan.invalid();
 			var release = meta.find(tenant, "dataset-release", item.id() + "@" + command.version(), Release.class);
 			var previous = release.map(Asset::body).orElseGet(() -> legacy(item));
@@ -804,12 +866,13 @@ class Datasets {
 				new Dataset(current.draft(), current.published(), current.version(), current.submittedBy(), current.retired() || previous.version() == current.version()));
 		}
 		if (current.submittedBy() == null) throw Metadata.conflict();
-		if (!config.demo() && current.submittedBy() == actor.uid()) throw SalesScope.denied();
+		if ((!config.demo() || current.rollback()!=null) && current.submittedBy() == actor.uid()) throw SalesScope.denied();
 		if ("reject".equals(command.action())) {
 			return meta.save(actor, "dataset", item.id(), item.revision(),
-				new Dataset(current.draft(), current.published(), current.version(), null, current.retired()));
+				new Dataset(current.rollback()==null ? current.draft() : current.published(), current.published(), current.version(), null, current.retired()));
 		}
 		if (!"approve".equals(command.action())) throw SalesPlan.invalid();
+		verifyRollback(actor,item);
 		var approved = validate(actor, current.draft(), true);
 		if (current.published() != null) {
 			var previous = legacy(item);
@@ -818,6 +881,15 @@ class Datasets {
 		}
 		var release = new Release(item.id(), current.version() + 1, approved, false, false);
 		meta.save(actor, "dataset-release", release.ref(), 0, release);
+		if (current.rollback()!=null) {
+			if (current.rollback().isolate()) {
+				var old=meta.require(tenant,"dataset-release",item.id()+"@"+current.version(),Release.class);
+				var prev=old.body();
+				meta.save(actor,"dataset-release",old.id(),old.revision(),new Release(prev.id(),prev.version(),prev.definition(),prev.legacy(),true));
+			}
+			meta.save(actor,ModelRevisions.KIND,release.ref(),0,
+				new ModelRevisions.Receipt(release.version(),current.rollback(),actor.uid(),clock.instant()));
+		}
 		return meta.save(actor, "dataset", item.id(), item.revision(), new Dataset(approved, approved, release.version(), null, false));
 	}
 
@@ -838,7 +910,7 @@ class Datasets {
 		return use(actor, d, table -> read.apply(scoped(actor, d, table)));
 	}
 
-	private ScopedView scoped(Actor actor, Definition d, Table table) {
+	ScopedView scoped(Actor actor, Definition d, Table table) {
 		var selected = d.fields().stream().map(f -> table.quote(f.key())).collect(Collectors.joining(","));
 		String where = " WHERE " + ScopedView.scope("");
 		var params = new java.util.HashMap<>(ScopedView.parameters(actor));

@@ -1,9 +1,10 @@
 <script setup lang="ts">
+import VersionGate from './VersionGate.vue'
 import { computed, ref } from 'vue'
 import { type Asset, type Dataset, type Directory } from '../data'
 import { fieldChanges, hasChanges } from './catalog'
 const props = defineProps<{ item: Asset<Dataset>; directory: Directory }>()
-const emit = defineEmits<{ restore: [version: number]; preview: [version: number] }>()
+const emit = defineEmits<{ done:[message:string]; revoked:[];restore: [version: number]; preview: [version: number] }>()
 const choices = computed(() =>
   Object.entries(props.directory.modelDefinitions)
     .filter(([k]) => k.startsWith(props.item.id + '@'))
@@ -29,7 +30,7 @@ const draftBusy = computed(() => props.item.body.submittedBy != null || hasChang
           </option>
         </select></label
       >
-      <span>→ 当前 v{{ item.body.version }} · {{ changes.length }} 项变化</span>
+      <span>与当前 v{{ item.body.version }} 对比 · {{ changes.length }} 项变化</span>
       <button v-if="directory.canPreview" @click="emit('preview', older.version)">预览所选版本</button>
       <button
         v-if="directory.canManage && older.version < item.body.version"
@@ -51,6 +52,8 @@ const draftBusy = computed(() => props.item.body.submittedBy != null || hasChang
       <li v-for="(change, i) in changes" :key="i">{{ change }}</li>
     </ul>
     <p v-else>{{ choices.length === 1 ? '当前只有一个可用版本。' : '两版可见字段与模型定义一致。' }}</p>
+    <VersionGate v-if="item.id!=='sales' && directory.canManage" :item="item" :directory="directory" :target="older.version" :blocked="draftBusy"
+      @done="emit('done',$event)" @revoked="emit('revoked')" />
     <p v-if="draftBusy">已有未发布改动，请先处理原草稿。</p>
     <p v-else-if="directory.canManage && choices.length > 1">
       恢复只创建草稿，仍需提交复核。原授权和引用保持不变。

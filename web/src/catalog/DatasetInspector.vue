@@ -9,7 +9,7 @@ import type { Library } from '../metrics'
 import { completeness, impact, type Profile } from './catalog'
 
 const props = defineProps<{ item: Asset<Dataset>; directory: Directory; library?: Library }>()
-const emit = defineEmits<{ restore:[version:number];preview:[version:number];metrics: [id: string]; revoked: [] }>()
+const emit = defineEmits<{ done:[message:string];restore:[version:number];preview:[version:number];metrics: [id: string]; revoked: [] }>()
 const profile = ref<Profile>()
 const pending = ref(false)
 const error = ref('')
@@ -64,7 +64,7 @@ async function inspect() {
     </div>
     <ModelMap v-if="directory.canManage || directory.canPublish" :key="item.id+'@'+item.body.version"
       :directory="directory" :model="definition" :library="library" :id="item.id" :version="item.body.version" />
-    <ModelVersions :item="item" :directory="directory" @restore="emit('restore',$event)" @preview="emit('preview',$event)" />
+    <ModelVersions @done="emit('done',$event)" @revoked="emit('revoked')" :item="item" :directory="directory" @restore="emit('restore',$event)" @preview="emit('preview',$event)" />
     <Acceleration v-if="directory.canAccelerate && definition.source !== 'ledger'" :key="item.id+'@'+item.body.version" :id="item.id" :version="item.body.version" :model="definition" :quality="directory.canProfile" @revoked="emit('revoked')" />
     <div class="quality-tools">
       <h2>字段与质量</h2>
