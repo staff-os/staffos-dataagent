@@ -61,7 +61,7 @@ bash deploy/verify-restore.sh /受控备份目录/dataagent-时间戳.dump
 
 仅在 StaffOS 接入模式使用。平台管理员在平台信任域运行 `deploy/iam-projector.yaml`，单独的 Compose 项目无监听端口。分析服务不连接平台数据库，也不得接收内部令牌。平台预先准备受控的环境文件（含 PLATFORM_INTERNAL_TOKEN），将 IAM_NETWORK 和 IAM_ORIGIN 配置为平台内的受信网络与 IAM 地址。默认平台私网为 platform_net，跨主机使用 HTTPS。离线环境另外预装经审核的 Python 3.12 slim 镜像，可用 IAM_PROJECTOR_IMAGE 锁定仓库摘要。
 
-在发布包根目录执行。示例中的平台文件路径只供平台维护人员使用，勿将其复制到产品目录。初始化策略 .policy.json 为预先批准的账号清单，属组 10001 可读，拒绝重复身份。生产环境按最小需要分配申请和复核角色，每个租户至少两人。命令假设两个项目共用一台受控主机。
+在发布包根目录执行。示例中的平台文件路径只供平台维护人员使用，勿将其复制到产品目录。初始化策略 .policy.json 为预先批准的账号清单，属组 10001 可读，拒绝重复身份。StaffOS 默认租户编号 0 是有效的精确值，不代表所有租户。用户编号须为正整数。生产环境按最小需要分配申请和复核角色，每个租户至少两人。命令假设两个项目共用一台受控主机。
 
 ```sh
 export IAM_POLICY_FILE="$PWD/.policy.json"

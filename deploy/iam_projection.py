@@ -70,7 +70,10 @@ def project(policy, state, base, token):
     if not token:
         raise ValueError("缺少平台凭据")
     subjects=[(row["tenantId"],row["userId"]) for row in json.loads(policy.read_bytes())]
-    if not subjects or len(subjects)>512 or len(set(subjects))!=len(subjects) or any(type(i) is not int or i<=0 for s in subjects for i in s):
+    # StaffOS 的默认租户编号为 0。它仍需和 IAM 返回的租户精确匹配。
+    if not subjects or len(subjects)>512 or len(set(subjects))!=len(subjects) or any(
+        type(t) is not int or not 0<=t<2**63 or type(u) is not int or not 0<u<2**63 for t,u in subjects
+    ):
         raise ValueError("调度人员清单无效")
     old={}
     if state.exists():

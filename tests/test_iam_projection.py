@@ -31,6 +31,23 @@ class ProjectionTests(unittest.TestCase):
         self.assertFalse(iam.scope(context(), 71, 12)["manage"])
 
     @unittest.skipUnless(os.name == "posix", "挂载权限按 Linux 环境验证")
+    def test_default_tenant_is_an_exact_match(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            policy, state = Path(tmp)/"policy", Path(tmp)/"state"
+            for tenant, user in [(-1, 11), (False, 11), (0, 0), (0, -1), (0, 2**63), ("0", 11)]:
+                policy.write_text(json.dumps([dict(tenantId=tenant, userId=user)]))
+                with self.assertRaises(ValueError):
+                    iam.project(policy, state, "http://fixture", "fixture")
+            policy.write_text('[{"tenantId":0,"userId":11}]')
+            other = context()
+            default = context()
+            default["user"]["tenantId"] = 0
+            with patch.object(iam, "get_context", side_effect=[other, default]):
+                for accepted in [False, True]:
+                    iam.project(policy, state, "http://fixture", "fixture")
+                    self.assertEqual(json.loads(state.read_text())["subjects"][0]["manage"], accepted)
+
+    @unittest.skipUnless(os.name == "posix", "挂载权限按 Linux 环境验证")
     def test_failure_does_not_refresh_or_restart_grants(self):
         with tempfile.TemporaryDirectory() as tmp:
             policy, state = Path(tmp)/"policy", Path(tmp)/"state"
