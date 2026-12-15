@@ -18,7 +18,20 @@ class Boards {
 	enum Window { WEEK, MONTH, ALL, FIXED }
 	record Bounds(LocalDate start, LocalDate end, Map<String, String> filters) {
 	}
-	record Tile(String title, String metric, Chart chart, List<String> groups, Window window, String time, Compare compare, boolean wide, Bounds bounds) {
+	enum Accent { JADE, BLUE, AMBER, SLATE }
+	record Box(int x, int y, int width, int height, Accent accent, String note, boolean locked) {
+		void check() {
+			if (width < 6 || width > 24 || height < 10 || height > 48 || x < 0 || x > 24 - width || y < 0 || y > 256 - height
+				|| accent == null || note == null || note.length() > 140 || note.chars().anyMatch(Character::isISOControl))
+				throw SalesPlan.invalid();
+		}
+
+		boolean overlaps(Box other) {
+			return x < other.x + other.width && other.x < x + width && y < other.y + other.height && other.y < y + height;
+		}
+	}
+	record Tile(String title, String metric, Chart chart, List<String> groups, Window window, String time, Compare compare, boolean wide, Bounds bounds,
+		@com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) Box box) {
 	}
 	record Board(String title, List<Tile> tiles) {
 	}
@@ -45,7 +58,7 @@ class Boards {
 	}
 
 	private static Tile sale(String title, String metric, Chart chart, String... keys) {
-		return new Tile(title, metric, chart, List.of(keys), Window.WEEK, "posted_day", Compare.PREVIOUS, chart == Chart.PIVOT, null);
+		return new Tile(title, metric, chart, List.of(keys), Window.WEEK, "posted_day", Compare.PREVIOUS, chart == Chart.PIVOT, null, null);
 	}
 
 	private static final List<Asset<Board>> EXAMPLES = List.of(
@@ -70,7 +83,13 @@ class Boards {
 
 	private static void validate(Board b) {
 		if (b == null || !Datasets.label(b.title()) || b.tiles() == null || b.tiles().isEmpty() || b.tiles().size() > 8) throw SalesPlan.invalid();
+		var layout = new ArrayList<Box>();
 		for (Tile t : b.tiles()) {
+			if (t != null && t.box() != null) {
+				t.box().check();
+				if (layout.stream().anyMatch(t.box()::overlaps)) throw SalesPlan.invalid();
+				layout.add(t.box());
+			}
 			if (t == null || !Datasets.label(t.title()) || t.groups() == null || t.metric() == null || t.chart() == null
 				|| t.window() == null || t.compare() == null || t.groups().stream().anyMatch(Objects::isNull)
 				|| t.window() == Window.ALL && (t.time() != null || t.compare() != Compare.NONE)
@@ -88,6 +107,15 @@ class Boards {
 			};
 			if (!valid) throw SalesPlan.invalid();
 		}
+		if (!layout.isEmpty() && layout.size() != b.tiles().size()) throw SalesPlan.invalid();
+	}
+
+	List<Explorer.Result> preview(Actor actor, Board board) {
+		actor.require("board:preview");
+		actor.require("board:edit");
+		directory(actor);
+		validate(board);
+		return evaluate(actor, board, Map.of(), null, null);
 	}
 
 	Asset<Board> save(Actor actor, Save save) {

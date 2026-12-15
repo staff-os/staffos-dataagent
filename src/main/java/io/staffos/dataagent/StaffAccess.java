@@ -33,7 +33,7 @@ class StaffAccess {
 		"analytics:request:reject", "analytics:usage:read", "analytics:data:read", "analytics:data:manage", "analytics:data:import", "analytics:data:publish",
 		"analytics:data:preview", "analytics:data:profile", "analytics:study:read", "analytics:study:run", "analytics:study:edit", "analytics:access:manage",
 		"analytics:metric:read", "analytics:metric:edit", "analytics:metric:suggest", "analytics:metric:publish", "analytics:explore:run", "analytics:chat:history", "analytics:chat:plan",
-		"analytics:run:rate", "analytics:board:read", "analytics:board:render", "analytics:board:edit", "analytics:space:read", "analytics:space:manage",
+		"analytics:run:rate", "analytics:board:read", "analytics:board:render", "analytics:board:edit", "analytics:board:preview", "analytics:space:read", "analytics:space:manage",
 		"analytics:space:approve", "analytics:work:organize", "analytics:report:read", "analytics:report:run", "analytics:report:export",
 		"analytics:report:subscribe", "analytics:ops:read", "analytics:model:manage", "analytics:run:submit", "analytics:run:read", "analytics:run:cancel");
 

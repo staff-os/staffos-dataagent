@@ -50,6 +50,7 @@ class Fixture(BaseHTTPRequestHandler):
                 "board:read",
                 "board:render",
                 "board:edit",
+                "board:preview",
                 "space:read",
                 "space:manage",
                 "space:approve",

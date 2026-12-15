@@ -50,7 +50,7 @@ class ContractTest {
 		assertThat(entries.entrySet()).contains(Map.entry("GET /dialog", "analytics:chat:history"), Map.entry("POST /dialog/ask", "analytics:chat:plan"),
 			Map.entry("POST /dialog/rate", "analytics:run:rate"));
 		assertThat(entries.entrySet()).contains(Map.entry("GET /boards", "analytics:board:read"), Map.entry("POST /boards/save", "analytics:board:edit"),
-			Map.entry("POST /boards/render", "analytics:board:render"));
+			Map.entry("POST /boards/preview", "analytics:board:preview"), Map.entry("POST /boards/render", "analytics:board:render"));
 		assertThat(entries.entrySet()).contains(Map.entry("GET /spaces", "analytics:space:read"), Map.entry("POST /spaces/change", "analytics:space:manage"),
 			Map.entry("POST /spaces/review", "analytics:space:approve"), Map.entry("POST /works", "analytics:work:organize"));
 		assertThat(entries.entrySet()).contains(Map.entry("GET /reports", "analytics:report:read"), Map.entry("POST /reports/run", "analytics:report:run"),

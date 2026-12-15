@@ -25,6 +25,11 @@ class BoardController {
 		return access.checked(request, boards::directory);
 	}
 
+	@PostMapping("/boards/preview")
+	List<Explorer.Result> preview(@RequestBody Boards.Board board, HttpServletRequest request) {
+		return access.checked(request, actor -> boards.preview(actor, board));
+	}
+
 	@PostMapping("/boards/save")
 	Metadata.Asset<Boards.Board> save(@RequestBody Boards.Save save, HttpServletRequest request) {
 		return access.checked(request, actor -> boards.save(actor, save));

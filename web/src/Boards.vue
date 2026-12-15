@@ -3,7 +3,8 @@ import { ref, computed, onBeforeUnmount } from 'vue'
 import { api, ApiError, type Catalog } from './sales'
 import { key, fmt, type Library, type Result, type Query } from './metrics'
 import type { Directory, Asset } from './data'
-import { charts, type Boards, type Board } from './boards'
+import FreeCanvas from './FreeCanvas.vue'
+import { arrange, place, vacancy, type Box, charts, type Boards, type Board } from './boards'
 import Visual from './Visual.vue'
 import Pivot from './Pivot.vue'
 import MetricResult from './MetricResult.vue'
@@ -108,10 +109,20 @@ function edit(fresh: boolean, copy = false) {
   if (copy) editor.value!.title += ' · 副本'
   if (fresh) add()
 }
+const free=computed(()=>!!editor.value?.tiles[0]?.box)
+function layout(boxes:Box[]){
+  editor.value?.tiles.forEach((tile,i)=>tile.box=boxes[i]??null)
+}
+function toggleLayout(){
+  layout(free.value?[]:arrange(editor.value!.tiles))
+}
 function add() {
   const r = metrics.value[0]
   if (!r || editor.value!.tiles.length >= 8) return
+  const box=free.value?vacancy(editor.value!.tiles.map(t=>t.box!)):null
+  if(free.value&&!box){error.value='没有连续空位，请缩小组件后再添加。';return}
   editor.value!.tiles.push({
+    box,
     title: r.spec.name,
     metric: key(r),
     chart: 'BAR',
@@ -234,6 +245,7 @@ perform(() => load(props.initial))
         </template>
       </div>
       <div v-else class="controls">
+        <button :disabled="busy || !editor.tiles.length" @click="toggleLayout">{{free?'切回常规布局':'自由画布'}}</button>
         <button :disabled="busy" @click="cancelEdit">取消</button>
         <button class="primary" :disabled="busy || !editor.tiles.length" @click="save">保存仪表板</button>
       </div>
@@ -242,6 +254,7 @@ perform(() => load(props.initial))
       {{ error }} <button v-if="!list" @click="perform(() => load())">重新加载</button>
     </p>
     <p v-if="busy" role="status">正在校验并查询指标…</p>
+    <FreeCanvas v-if="editor && free" :board="editor" :selected="selected" :preview="catalog.actions.includes('board:preview')" @select="selected=$event" @layout="layout" />
     <section v-if="editor" class="design">
       <div class="sheet config">
         <label>仪表板名称<input v-model="editor.title" maxlength="64" /></label>
@@ -339,7 +352,7 @@ perform(() => load(props.initial))
             </select></label
           >
         </template>
-        <label
+        <label v-if="!free"
           >布局<select v-model="tile.wide">
             <option :value="true">整行</option>
             <option :value="false">半行</option>
@@ -363,12 +376,13 @@ perform(() => load(props.initial))
         >
         <button :disabled="busy" @click="open(active.id)">清除联动</button>
       </div>
-      <div class="canvas">
+      <div class="canvas" :class="{positioned:active.body.tiles[0]?.box}">
         <article
           class="sheet widget"
           v-for="(r, i) in results"
           :key="i"
-          :class="{ wide: active.body.tiles[i]?.wide }"
+          :class="{ wide: active.body.tiles[i]?.wide && !active.body.tiles[i]?.box }"
+          :style="place(active.body.tiles[i]?.box)"
         >
           <div class="line">
             <h2>{{ active.body.tiles[i].title }}</h2>
@@ -377,6 +391,7 @@ perform(() => load(props.initial))
               <button v-if="catalog.reports" @click="emit('report', r.query,'',r.batch)">生成报告</button>
             </div>
           </div>
+          <p v-if="active.body.tiles[i].box?.note" class="caption">{{active.body.tiles[i].box?.note}}</p>
           <p v-if="Object.keys(r.query.filters).length">
             生效筛选 · {{ Object.values(r.query.filters).join(' / ') }}
           </p>
@@ -507,6 +522,18 @@ perform(() => load(props.initial))
   border: 1px dashed #89ac9b;
   border-radius: 8px;
   padding: 12px;
+}
+.caption{color:var(--accent);overflow-wrap:anywhere}
+.positioned .widget{border-top:3px solid var(--accent)}
+@media (min-width:1051px){
+.canvas.positioned{grid-template-columns:repeat(24,minmax(0,1fr));grid-auto-rows:20px;gap:0}
+.positioned .widget{margin:6px;overflow:auto;display:flex;flex-direction:column;min-height:0;padding:14px}
+.positioned .widget :deep(.visual){flex:1;height:auto;min-height:130px}
+.positioned .widget .line{flex-wrap:wrap}
+.positioned .widget :deep(.table){flex-shrink:0}
+}
+@media (max-width:1050px){
+.positioned .widget{grid-column:auto!important;grid-row:auto!important}
 }
 @media (max-width: 1050px) {
   .canvas,

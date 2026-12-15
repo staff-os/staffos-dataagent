@@ -476,7 +476,15 @@ def verify_boards(call):
     q = linked[0]["query"]
     bound = dict(start=q["start"], end=q["end"], filters=q["filters"])
     tile = dict(directory["boards"][0]["body"]["tiles"][0], groups=["channel"], bounds=bound, window="FIXED")
-    work = call("boards/save", dict(revision=0, board=dict(title="华东分析", tiles=[tile])), "manager")
+    box = dict(x=3,y=4,width=14,height=24,accent="JADE",note="重点观察",locked=False)
+    designed = dict(tile,box=box)
+    for tiles in ([designed,designed],[tile,designed],[dict(tile,box=dict(box,x=16))],[dict(tile,box=dict(box,note="a"*141))]):
+        call("boards/save", dict(revision=0, board=dict(title="无效布局",tiles=tiles)), "manager", 400)
+    board = dict(title="华东分析",tiles=[designed])
+    assert call("boards/preview",board,"manager")[0]["total"]["value"] == 35000000
+    assert len(call("boards",sid="manager")["boards"]) == 2
+    work = call("boards/save", dict(revision=0,board=board), "manager")
+    assert work["body"]["tiles"][0]["box"] == box
     view = dict(plan, id=work["id"])
     assert call("boards/render", view, "manager")[0]["total"]["value"] == 35000000
     assert call("boards/render", dict(view, filters={"channel": "线上"}), "manager")[0]["total"]["value"] == 25000000
