@@ -266,7 +266,9 @@ class ExplorerTest {
 		meta.atomic(() -> semantics.edit(a, new Edit(draft.id(), 2, "restore", null, 1)));
 		var next = meta.atomic(() -> semantics.review(b, new Review(draft.id(), 3, true, "已复核历史口径")));
 		assertThat(next.body().active().version()).isEqualTo(2);
-		assertThatThrownBy(() -> explorer.run(a, query(draft.id() + "@1", Map.of()))).isInstanceOf(ResponseStatusException.class);
+		assertThat(explorer.run(a, query(draft.id() + "@1", Map.of())).total()).isEqualTo(total.total());
+		assertThat(semantics.library(a).retained().stream().map(Semantics.Release::key)).contains(draft.id() + "@1");
+		assertThat(semantics.library(a).current().stream().map(Semantics.Release::key)).doesNotContain(draft.id() + "@1");
 	}
 	@Test
 	void countDistinctVersionNodesWhenReturningToParents() {

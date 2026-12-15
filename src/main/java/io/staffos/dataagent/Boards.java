@@ -74,7 +74,7 @@ class Boards {
 		actor.require("board:render");
 		var lib = semantics.library(actor);
 		if (!lib.explore()) throw SalesScope.denied();
-		var allowed = lib.current().stream().map(Semantics.Release::key).toList();
+		var allowed = lib.executable().map(Semantics.Release::key).toList();
 		var list = new ArrayList<>(EXAMPLES);
 		list.addAll(spaces.available(actor, allowed));
 		list.removeIf(a -> a.body().tiles().stream().anyMatch(t -> !allowed.contains(t.metric())));

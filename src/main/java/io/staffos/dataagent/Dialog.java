@@ -69,7 +69,7 @@ class Dialog {
 		if (!a.scope().canAsk()) throw SalesScope.denied();
 		var lib = semantics.library(a);
 		if (!lib.explore()) throw SalesScope.denied();
-		return lib.current().stream().map(Release::key).collect(Collectors.toSet());
+		return lib.executable().map(Release::key).collect(Collectors.toSet());
 	}
 
 	private static boolean visible(Actor a, Asset<Turn> asset, Set<String> keys) {
@@ -120,8 +120,22 @@ class Dialog {
 		allowed(a);
 		if (req.question() == null || req.question().isBlank() || req.question().length() > 180) throw SalesPlan.invalid();
 		var definition = datasets.published(a, req.dataset(), req.version());
-		var metrics = semantics.library(a).current().stream().filter(r -> r.spec().dataset().equals(req.dataset()) && r.spec().version() == req.version())
-			.toList();
+		var library = semantics.library(a);
+		var metrics = new ArrayList<>(library.current().stream().filter(r -> r.spec().dataset().equals(req.dataset())
+			&& r.spec().version()==req.version()).toList());
+		Turn parent = req.parent()==null ? null : owned(a, req.parent()).body();
+		if (req.context()!=null && (parent!=null || req.context().query()==null)) throw SalesPlan.invalid();
+		String pinned = parent!=null ? parent.query().metric() : req.context()!=null ? req.context().query().metric() : null;
+		if (pinned!=null) {
+			var original=library.executable().filter(r -> r.key().equals(pinned)).findFirst().orElseThrow(SalesScope::denied);
+			if (!original.spec().dataset().equals(req.dataset()) || original.spec().version()!=req.version()) throw Metadata.conflict();
+			// 旧分析和会话按当时的版本追问，避免同名新口径替代已审核的历史公式。
+			var words = new java.util.HashSet<>(original.spec().aliases());
+			words.add(original.spec().name());
+			metrics.removeIf(r -> r.code().equals(original.code()) || words.contains(r.spec().name())
+				|| r.spec().aliases().stream().anyMatch(words::contains));
+			metrics.add(0,original);
+		}
 		if (metrics.isEmpty()) throw SalesScope.denied();
 		var fields = definition.fields();
 		var groups = fields.stream().filter(f -> f.role() == Role.DIMENSION || f.role() == Role.TIME).toList();
@@ -130,7 +144,7 @@ class Dialog {
 		var options = new Options(metrics.stream().map(r -> new Word(r.spec().name(), r.spec().aliases(), r.spec().meaning())).toList(),
 			groups.stream().map(Field::name).toList(), names.contains("region") ? a.scope().visibleRegions() : List.of(),
 			names.contains("channel") ? a.scope().visibleChannels() : List.of(), date != null);
-		Turn previous = req.context() != null ? fromStudy(a, req, metrics, groups, date) : req.parent() == null ? null : owned(a, req.parent()).body();
+		Turn previous = req.context() != null ? fromStudy(a, req, metrics, groups, date) : parent;
 		if (previous != null && (!previous.dataset().equals(req.dataset()) || previous.version() != req.version())) throw Metadata.conflict();
 		var suggestions = new ArrayList<String>();
 		if (!groups.isEmpty()) {

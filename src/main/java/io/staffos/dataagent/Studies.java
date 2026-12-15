@@ -41,7 +41,7 @@ class Studies {
 		actor.require("study:run");
 		var library = semantics.library(actor);
 		if (!library.explore()) throw SalesScope.denied();
-		return library.current().stream().map(Semantics.Release::key).collect(Collectors.toSet());
+		return library.executable().map(Semantics.Release::key).collect(Collectors.toSet());
 	}
 
 	private boolean allowed(Actor actor, Set<String> keys, Asset<Notebook> asset, java.util.function.Predicate<Query> valid) {

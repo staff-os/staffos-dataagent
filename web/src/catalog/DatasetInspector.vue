@@ -18,7 +18,7 @@ const error = ref('')
 const search = ref('')
 const role = ref('')
 const definition = computed(() => props.item.body.published!)
-const related = computed(() => impact(props.item, props.library?.current ?? [], props.directory.policies))
+const related = computed(() => impact(props.item, [...(props.library?.current??[]),...(props.library?.retained??[])], props.directory.policies))
 const missing = computed(() => profile.value?.columns.filter((c) => c.missing > 0).length)
 const columns = computed(() =>
   definition.value.fields

@@ -40,12 +40,12 @@ class SourceInventory {
 		actor.require("data:read");
 		var index = new HashMap<Origin,List<Usage>>();
 		var metrics = actor.has("metric:read") ? semantics.library(actor) : null;
-		var byModel = metrics == null ? Map.<String,List<Semantics.Release>>of() : metrics.current().stream()
+		var byModel = metrics == null ? Map.<String,List<Semantics.Release>>of() : metrics.executable()
 			.collect(java.util.stream.Collectors.groupingBy(r -> r.spec().dataset() + "@" + r.spec().version()));
 		var formulas = new HashMap<String,Semantics.Release>();
 		if (metrics != null) {
 			metrics.history().forEach(r -> formulas.put(r.key(), r));
-			metrics.current().forEach(r -> formulas.put(r.key(), r));
+			metrics.executable().forEach(r -> formulas.put(r.key(), r));
 		}
 		datasets.authorized(actor).forEach((ref, d) -> {
 			var dependencies = new HashMap<String,Set<String>>();

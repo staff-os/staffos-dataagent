@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue'
 import { api, ApiError, submissionId } from './sales'
-import { key, type Query, type Library, type Result } from './metrics'
+import { executable, key, type Query, type Library, type Result } from './metrics'
 import type { Asset, Directory } from './data'
 import SourceVerification from './SourceVerification.vue'
 import MetricResult from './MetricResult.vue'
@@ -100,7 +100,8 @@ const form = ref<Template>({
   cycle: 'WEEK',
   threshold: 20,
 })
-const selected = computed(() => lib.value?.current.find((m) => key(m) === form.value.metric))
+const choices = computed(()=>executable(lib.value,[form.value.metric]))
+const selected = computed(() => choices.value.find((m) => key(m) === form.value.metric))
 const fields = computed(
   () =>
     directory.value?.modelDefinitions[selected.value?.spec.dataset + '@' + selected.value?.spec.version]
@@ -272,7 +273,7 @@ load()
         <template v-else>
           <label
             >指标<select v-model="form.metric" @change="defaults">
-              <option v-for="r in lib?.current" :key="key(r)" :value="key(r)">{{ r.spec.name }}</option>
+              <option v-for="r in choices" :key="key(r)" :value="key(r)">{{ r.spec.name }} · v{{r.version}}</option>
             </select></label
           >
           <label

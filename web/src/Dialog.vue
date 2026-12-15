@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { api, ApiError } from './sales'
-import { fmt, ops, type Result, type Query, type Library } from './metrics'
+import { executable, key, fmt, ops, type Result, type Query, type Library } from './metrics'
 import type { Directory, Asset } from './data'
 import Lesson from './catalog/Lesson.vue'
 import SourceVerification from './SourceVerification.vue'
@@ -64,9 +64,13 @@ const groupLabel = computed(
     '合计',
 )
 const parent = ref<Asset<Turn>>()
+const previousKey=computed(()=>parent.value?.body.query.metric??context.value?.query.metric)
+const retained=computed(()=>library.value?.retained?.find(r=>key(r)===previousKey.value))
+const candidates=computed(()=>executable(library.value,[previousKey.value??'']).filter(r=>
+  !retained.value||r.code!==retained.value.code||key(r)===previousKey.value))
 const available = computed(() =>
   Object.entries(data.value?.modelDefinitions ?? {}).filter(([ref]) =>
-    library.value?.current.some((r) => r.spec.dataset + '@' + r.spec.version === ref),
+    candidates.value.some((r) => r.spec.dataset + '@' + r.spec.version === ref),
   ),
 )
 const active = computed(() => available.value.find(([ref]) => ref === dataset.value)?.[1])
@@ -77,7 +81,7 @@ const hints = computed(() => {
     fields.find((f) => f.key === 'region') ?? fields.find((f) => f.role === 'DIMENSION' || f.role === 'TIME')
   const when = fields.some((f) => f.role === 'TIME') ? '上周' : ''
   return (
-    library.value?.current
+    candidates.value
       .filter((r) => r.spec.dataset + '@' + r.spec.version === dataset.value)
       .slice(0, 4)
       .map((r) => when + r.spec.name + (group ? '按' + group.name + '拆分' : '')) ?? []
@@ -108,6 +112,7 @@ function reset(item?: Asset<Turn>) {
   context.value = undefined
   if (item) dataset.value = item.body.dataset + '@' + item.body.version
   parent.value = item
+  if(!item&&!active.value)dataset.value=available.value[0]?.[0]??''
   reply.value = undefined
   question.value = error.value = ''
 }
@@ -146,7 +151,7 @@ function load() {
     library.value = lib
     data.value = d
     const origin =
-      context.value && lib.current.find((m) => m.code + '@' + m.version === context.value?.query.metric)
+      context.value && executable(lib).find((m) => m.code + '@' + m.version === context.value?.query.metric)
     if (context.value && !origin) {
       context.value = undefined
       throw new ApiError(409)
@@ -217,10 +222,11 @@ load()
     <p v-if="history && !active">暂无获准问数的已发布指标。</p>
     <template v-if="active">
       <section class="sheet askbox">
+        <p v-if="retained" role="status">正在沿用「{{retained.spec.name}}」v{{retained.version}} 的口径。新建对话可使用当前版本。</p>
         <div v-if="context" class="trail">
           <h2>继续当前分析</h2>
           <p>
-            {{ library?.current.find((m) => m.code + '@' + m.version === context?.query.metric)?.spec.name }} ·
+            {{ candidates.find((m) => m.code + '@' + m.version === context?.query.metric)?.spec.name }} ·
             {{ context.query.start ?? '全部日期' }}
             {{ context.query.end ? '至 ' + context.query.end + '（不含）' : '' }} ·
             {{ Object.values(context.query.filters).join(' / ') || '授权范围内全部' }}

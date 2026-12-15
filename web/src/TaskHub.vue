@@ -4,7 +4,7 @@ import { computed, ref, watch } from 'vue'
 import { api, type Catalog } from './sales'
 import type { Asset, Directory } from './data'
 import type { Boards, Board } from './boards'
-import { key, type Library, type Query } from './metrics'
+import { executable, key, type Library, type Query } from './metrics'
 import { period, states, type RunNode, type Shelf } from './studio/study'
 
 type Ticket = Asset<{
@@ -141,7 +141,7 @@ async function load() {
       error.value = '申请已处理或不可用。'
     }
     usage.value = balance ?? undefined
-    const metric = (id: string) => lib?.current.find((m) => key(m) === id)?.spec.name ?? id
+    const metric = (id: string) => executable(lib).find((m) => key(m) === id)?.spec.name ?? id
     if (runs)
       group(
         todo ? '等待处理' : '最近的步骤',

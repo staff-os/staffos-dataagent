@@ -83,7 +83,7 @@ class Reports {
 		a.require("report:run");
 		var lib = semantics.library(a);
 		if (!lib.explore()) throw SalesScope.denied();
-		return lib.current().stream().map(Semantics.Release::key).collect(Collectors.toSet());
+		return lib.executable().map(Semantics.Release::key).collect(Collectors.toSet());
 	}
 
 	Directory directory(Actor a) {

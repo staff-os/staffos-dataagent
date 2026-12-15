@@ -1,6 +1,6 @@
 import { computed, ref, onBeforeUnmount } from 'vue'
 import { api, ApiError, submissionId, type Catalog } from '../sales'
-import { key, shift, type Library, type Query, type Result, type Release } from '../metrics'
+import { executable, key, shift, type Library, type Query, type Result, type Release } from '../metrics'
 import type { Asset, Directory, Field } from '../data'
 
 export type Chart = 'BAR' | 'LINE' | 'TABLE'
@@ -99,7 +99,8 @@ export function useStudy(
   const result = computed(() => report.value?.result)
   const dataset = (metric: Release) =>
     data.value?.modelDefinitions[metric.spec.dataset + '@' + metric.spec.version]
-  const metrics = computed(() => library.value?.current.filter((m) => dataset(m)) ?? [])
+  const metrics = computed(() => executable(library.value,[...steps.value.map(s=>s.query.metric),
+    result.value?.query.metric??'',initial?.metric??'',metricKey??'']).filter((m) => dataset(m)))
   const metric = (k: string) => metrics.value.find((m) => key(m) === k)
   const dimensions = (release: Release) =>
     dataset(release)?.fields.filter((f) => ['DIMENSION', 'TIME'].includes(f.role)) ?? []

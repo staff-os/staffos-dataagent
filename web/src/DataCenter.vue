@@ -224,7 +224,7 @@ const validDraft = computed(() => !!view.value && !!name.value.trim() && selecte
 watch(draft, () => { joinPreview.value = undefined }, { deep: true })
 const changes = computed(() => fieldChanges(editing.value?.body.published, draft.value))
 const affected = computed(
-  () => editing.value && impact(editing.value, library.value?.current ?? [], directory.value?.policies ?? []),
+  () => editing.value && impact(editing.value, [...(library.value?.current??[]),...(library.value?.retained??[])], directory.value?.policies ?? []),
 )
 const usedBy = (id: string) =>
   directory.value?.datasets

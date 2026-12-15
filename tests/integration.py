@@ -1928,6 +1928,9 @@ DATAAGENT_DIRECT_TARGETS=POSTGRESQL@warehouse:5432/postgres
         if benchmark:
             return benchmark(origin, sql)
         call = verify(origin)
+        from version_checks import verify_versions
+        if "--metric-versions" in sys.argv:
+            return verify_versions(call, origin)
         if "--recovery" in sys.argv:
             from recovery_check import run_check
             return run_check(call, args)
@@ -1957,6 +1960,7 @@ DATAAGENT_DIRECT_TARGETS=POSTGRESQL@warehouse:5432/postgres
         verify_metric_tree(call)
         from metric_checks import verify_metric_rules
         verify_metric_rules(call, origin)
+        verify_versions(call, origin)
         if rollup:
             restart_test(call)
         sql("INSERT INTO batches SELECT * FROM batches;")

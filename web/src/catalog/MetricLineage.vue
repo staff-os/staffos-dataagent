@@ -6,7 +6,7 @@ import { key, ops, type Library, type Release } from '../metrics'
 const props = defineProps<{ metric: Release; library: Library; dataset?: Definition }>()
 const emit = defineEmits<{ close: []; open: [value: Release] }>()
 const all = computed(
-  () => new Map([...props.library.history, ...props.library.current].map((item) => [key(item), item])),
+  () => new Map([...props.library.history, ...(props.library.retained??[]), ...props.library.current].map((item) => [key(item), item])),
 )
 const trace = computed(() => {
   const rows: { code: string; depth: number; item?: Release }[] = []

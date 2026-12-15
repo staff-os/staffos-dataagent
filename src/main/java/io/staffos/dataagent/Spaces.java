@@ -62,7 +62,7 @@ class Spaces {
 		a.require("board:render");
 		var lib = semantics.library(a);
 		if (!lib.explore()) throw SalesScope.denied();
-		return lib.current().stream().map(Semantics.Release::key).collect(Collectors.toSet());
+		return lib.executable().map(Semantics.Release::key).collect(Collectors.toSet());
 	}
 
 	private static boolean visible(Actor a, Asset<Board> board, Set<String> allowed) {

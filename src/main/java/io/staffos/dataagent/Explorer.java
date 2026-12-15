@@ -76,16 +76,14 @@ class Explorer {
 		actor.require("explore:run");
 		if (!actor.scope().canQuery()) throw SalesScope.denied();
 		if (q == null || q.metric() == null) throw SalesPlan.invalid();
-		var metric = semantics.active(actor, q.metric());
-		return prepare(actor, q, metric, semantics.dependencies(actor, metric));
+		var selected = semantics.select(actor,q.metric());
+		return validateConditions(actor,q,new Checked(selected.metric(),selected.definition(),selected.tree(),null));
 	}
 
 	private Checked prepare(Actor actor, Query q, Release metric, Map<String, Release> tree) {
 		var spec = metric.spec();
 		var definition = datasets.published(actor, spec.dataset(), spec.version());
-		var fields = definition.fields().stream().map(Warehouse.Field::key).collect(Collectors.toSet());
-		if (tree.values().stream().map(Release::spec)
-			.anyMatch(s -> s.field() != null && !fields.contains(s.field()) || s.filter() != null && !fields.contains(s.filter()))) throw SalesScope.denied();
+		if (!Semantics.hasFields(definition,tree)) throw SalesScope.denied();
 		return validateConditions(actor, q, new Checked(metric, definition, tree, null));
 	}
 
@@ -169,6 +167,8 @@ class Explorer {
 		var active = item.active();
 		String reason = "";
 		if (active == null) reason = "首次发布，暂无生效口径";
+		else if (semantics.library(actor).current().stream().noneMatch(r -> r.key().equals(active.key())))
+			reason = "原口径或依赖不可用，仅试算草稿";
 		else if (!active.spec().dataset().equals(s.dataset()) || active.spec().version() != s.version())
 			reason = "数据集或版本已改变，不直接比较";
 		else if (!active.spec().unit().equals(s.unit())) reason = "计量单位已改变，不直接比较";
@@ -263,6 +263,7 @@ class Explorer {
 		var cached = direct || components != null ? live.get() : cache.lookup(new ResultCache.Key(actor, q, metric, definition, snapshot, null), live);
 		if (ledger && !snapshot.equals(sales.snapshot(scope))) throw Metadata.conflict();
 		datasets.published(actor, spec.dataset(), spec.version());
+		semantics.confirm(actor,tree);
 		return cached;
 	}
 

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, onBeforeUnmount } from 'vue'
 import { api, ApiError, type Catalog } from './sales'
-import { key, fmt, type Library, type Result, type Query } from './metrics'
+import { executable, key, fmt, type Library, type Result, type Query } from './metrics'
 import type { Directory, Asset } from './data'
 import FreeCanvas from './FreeCanvas.vue'
 import { arrange, place, vacancy, type Box, charts, type Boards, type Board } from './boards'
@@ -31,7 +31,7 @@ function escape(e: KeyboardEvent) {
 window.addEventListener('keydown', escape)
 onBeforeUnmount(() => window.removeEventListener('keydown', escape))
 const tile = computed(() => editor.value?.tiles[selected.value])
-const metrics = computed(() => library.value?.current ?? [])
+const metrics = computed(() => executable(library.value,editor.value?.tiles.map(t=>t.metric)??[]))
 const fields = computed(() => {
   const m = metrics.value.find((r) => key(r) === tile.value?.metric)
   return data.value?.modelDefinitions[m?.spec.dataset + '@' + m?.spec.version]?.fields ?? []
@@ -277,7 +277,7 @@ perform(() => load(props.initial))
             @click="useMetric(key(r))"
             :disabled="!tile"
           >
-            {{ r.spec.name }}
+            {{ r.spec.name }}<template v-if="library?.retained?.some(old=>key(old)===key(r))"> · 保留 v{{r.version}}</template>
           </button>
         </div>
         <h3>可用维度</h3>

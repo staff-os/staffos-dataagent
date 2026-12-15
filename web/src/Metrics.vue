@@ -4,6 +4,7 @@ import { api, ApiError } from './sales'
 import type { Asset, Directory } from './data'
 import {
   combined,
+  executable,
   key,
   ops,
   shift,
@@ -18,6 +19,7 @@ import {
 import SemanticDesigner from './catalog/SemanticDesigner.vue'
 import MetricTrial from './catalog/MetricTrial.vue'
 import MetricAssessment from './catalog/MetricAssessment.vue'
+import MetricVersions from './catalog/MetricVersions.vue'
 import FormulaTree from './catalog/FormulaTree.vue'
 import MetricLineage from './catalog/MetricLineage.vue'
 import SourceVerification from './SourceVerification.vue'
@@ -126,10 +128,28 @@ const current = computed(() =>
   ),
 )
 const choices = computed(() =>
-  library.value?.current.filter((r) => r.spec.dataset === editor.value?.dataset
+  executable(library.value,[editor.value?.left??'',editor.value?.right??'']).filter((r) => r.spec.dataset === editor.value?.dataset
     && r.spec.version === editor.value?.version && r.code !== original.value?.id),
 )
-const history = computed(() => library.value?.history.filter((r) => r.code === original.value?.id))
+function isolated(){
+  clear()
+  inspected.value=undefined
+  result.value=undefined
+  library.value=undefined
+  perform(async()=>{
+    await load()
+    notice.value='版本已隔离，依赖它的作品将停止取数。'
+  })
+}
+function status(a:Asset<Draft>){
+  if(a.body.pending)return '待复核'
+  const active=a.body.active
+  if(!active)return '草稿'
+  const ref=key(active)
+  if(library.value?.isolated?.[ref])return '已隔离 v'+active.version
+  if(library.value?.unavailable?.includes(ref))return '依赖不可用 v'+active.version
+  return '已发布 v'+active.version+' · 可修订'
+}
 const dependency = (k: string | null) =>
   [...(library.value?.current ?? []), ...(library.value?.history ?? [])].find((r) => key(r) === k)?.spec.name ?? k
 function formula(s: Spec) {
@@ -145,9 +165,9 @@ function formula(s: Spec) {
 }
 function resetAccess() {
   clear()
-  selected.value = undefined
+  selected.value = inspected.value = result.value = undefined
   directory.value = library.value = undefined
-  error.value = '试算范围或权限已变化，请重新进入指标中心。'
+  error.value = '口径或权限已变化，请重新进入指标中心。'
 }
 function clear() {
   checked()
@@ -246,6 +266,9 @@ function save(action:string,restore?:number){
     await load()
     notice.value='已保存，当前生效版本以发布列表为准。'
   })
+}
+function scrollToSection(selector:string){
+  document.querySelector(selector)?.scrollIntoView({block:'start'})
 }
 function backToLibrary() {
   clear()
@@ -435,13 +458,7 @@ perform(load)
               <td>{{ a.body.draft.name }}</td>
               <td>{{ a.body.author }}</td>
               <td>
-                {{
-                  a.body.pending
-                    ? '待复核'
-                    : a.body.active
-                      ? '已发布 v' + a.body.active.version + ' · 可修订'
-                      : '草稿'
-                }}
+                {{ status(a) }}
               </td>
               <td>{{ a.body.note }}</td>
               <td>
@@ -452,12 +469,17 @@ perform(load)
         </table>
       </section>
       <div class="shade" v-if="editor">
-        <form class="editor" role="dialog" aria-label="指标定义" @submit.prevent>
+        <form class="editor metric-editor" role="dialog" aria-label="指标定义" @submit.prevent>
           <div class="line">
             <h2>指标定义</h2>
             <button :disabled="busy" @click="clear">关闭</button>
           </div>
           <p v-if="error" role="alert">{{ error }}</p>
+          <nav v-if="original?.body.active" aria-label="指标编辑步骤">
+            <button type="button" @click="scrollToSection('.metric-editor fieldset')">业务定义</button>
+            <button type="button" v-if="library.trial" @click="scrollToSection('.metric-editor .trial')">发布前试算</button>
+            <button type="button" @click="scrollToSection('.metric-editor .history')">版本与影响</button>
+          </nav>
           <fieldset :disabled="busy || original?.body.pending || !library.edit">
             <label>名称<input v-model.trim="editor.name" maxlength="64" /></label>
             <label>同义词<input v-model="aliases" placeholder="用逗号分隔" /></label>
@@ -530,16 +552,8 @@ perform(load)
               ><button class="primary" :disabled="!canApprove" @click="save('approve')">批准发布</button>
             </div>
           </fieldset>
-          <div class="line" v-for="r in history" :key="key(r)">
-            <p>v{{ r.version }} · {{ formula(r.spec) }} · 复核人 {{ r.reviewer }} · {{ r.evidence }}</p>
-            <button
-              v-if="library.edit && !original?.body.pending"
-              :disabled="busy"
-              @click="save('restore', r.version)"
-            >
-              申请恢复
-            </button>
-          </div>
+          <MetricVersions v-if="original" :library="library" :item="original" :busy="busy" :formula="formula"
+            @restore="save('restore',$event)" @isolated="isolated" @revoked="resetAccess"/>
         </form>
       </div>
     </template>
@@ -547,6 +561,10 @@ perform(load)
 </template>
 
 <style scoped>
+.metric-editor { scroll-padding-block:64px 16px }
+.metric-editor nav {display:flex;gap:8px;position:sticky;top:-28px;z-index:1;background:inherit;overflow-x:auto;padding:10px 0;margin-bottom:18px;border-bottom:1px solid var(--border)}
+.metric-editor nav button {white-space:nowrap;border:0;background:transparent;color:var(--accent)}
+@media(max-width:900px){.metric-editor nav{top:-18px}}
 .editor fieldset { grid-template-columns:minmax(0,1fr) }
 .editor fieldset>label { grid-template-columns:105px minmax(0,1fr) }
 .editor select,.editor fieldset>* { max-width:100%;min-width:0 }

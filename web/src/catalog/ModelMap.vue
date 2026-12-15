@@ -62,7 +62,7 @@ const lineage = computed(() => {
 })
 const paths = computed(() => {
   if (!props.library || !field.value) return []
-  const releases = new Map([...props.library.history,...props.library.current].map(r=>[key(r),r]))
+  const releases = new Map([...props.library.history,...(props.library.retained??[]),...props.library.current].map(r=>[key(r),r]))
   const found:string[] = []
   function visit(r:Release|undefined, path:string[], seen:Set<string>) {
     if (!r || seen.has(key(r)) || found.length >= 50 || seen.size >= 24) return
@@ -77,7 +77,7 @@ const paths = computed(() => {
     if (spec.left) visit(releases.get(spec.left),line,next)
     if (spec.right) visit(releases.get(spec.right),line,next)
   }
-  for (const r of props.library.current) visit(r, [], new Set())
+  for (const r of [...props.library.current,...(props.library.retained??[])]) visit(r, [], new Set())
   return [...new Set(found)]
 })
 function connect(key:string) {

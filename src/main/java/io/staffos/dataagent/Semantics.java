@@ -39,23 +39,33 @@ class Semantics {
 	record Metric(Spec draft, long author, boolean pending, Release active, String note) {
 	}
 
-	record Edit(String id, int revision, String action, Spec spec, Integer restore) {
+	record Edit(String id, int revision, String action, Spec spec, Integer restore, MetricVersions.Target target) {
+		Edit(String id, int revision, String action, Spec spec, Integer restore) {
+			this(id,revision,action,spec,restore,null);
+		}
 	}
 
-	record Review(String id, int revision, Boolean approve, String evidence, String action, Boolean acknowledgeRatio) {
+	record Review(String id, int revision, Boolean approve, String evidence, String action, Boolean acknowledgeRatio, MetricVersions.Target target) {
 		Review(String id, int revision, boolean approve, String evidence) {
-			this(id, revision, approve, evidence, null, null);
+			this(id, revision, approve, evidence, null, null, null);
 		}
 	}
 
 	record Library(List<Release> current, List<Asset<Metric>> drafts, List<Release> history,
-		boolean edit, boolean review, boolean explore, java.time.LocalDate end, boolean trial) {
+		boolean edit, boolean review, boolean explore, java.time.LocalDate end, boolean trial,
+		List<Release> retained, Map<String,MetricVersions.Isolation> isolated, Set<String> unavailable) {
+		java.util.stream.Stream<Release> executable() {
+			return java.util.stream.Stream.concat(current.stream(),retained.stream());
+		}
 	}
 
 	private final Metadata meta;
 	private final Datasets datasets;
 
-	Semantics(Metadata meta, Datasets datasets) {
+	private final MetricVersions versions;
+
+	Semantics(Metadata meta, Datasets datasets, MetricVersions versions) {
+		this.versions = versions;
 		this.meta = meta;
 		this.datasets = datasets;
 	}
@@ -91,23 +101,65 @@ class Semantics {
 		if (visible.containsKey("sales@1")) releases.addAll(SALES);
 		boolean edit = eligible(actor, "edit");
 		boolean review = eligible(actor, "publish");
-		var drafts = new ArrayList<Asset<Metric>>();
-		for (var a : meta.list(actor.tenant(), "metric", Metric.class)) {
-			var r = a.body().active();
-			if (r != null && visible.containsKey(ref(r.spec())) && fieldsAllowed(actor, r, visible.get(ref(r.spec())))) releases.add(r);
-			if (edit || review) drafts.add(a);
+		var assets = meta.list(actor.tenant(), "metric", Metric.class);
+		var retained = new ArrayList<Release>();
+		var history = List.<Release>of();
+		var blocks = Map.<String,MetricVersions.Isolation>of();
+		var unavailable = new HashSet<String>();
+		if (!assets.isEmpty()) {
+			// 目录按租户一次读入，展开多次引用时不再按每条路径访问元数据库。
+			history = meta.list(actor.tenant(), "release", Release.class).stream().map(Asset::body).toList();
+			var byKey = new LinkedHashMap<String,Release>();
+			SALES.forEach(r -> byKey.put(r.key(),r));
+			history.forEach(r -> byKey.put(r.key(),r));
+			blocks = meta.list(actor.tenant(), MetricVersions.BLOCK, MetricVersions.Isolation.class).stream()
+				.collect(java.util.stream.Collectors.toMap(Asset::id,Asset::body));
+			var disabled = blocks.keySet();
+			for (var a : assets) {
+				var r = a.body().active();
+				if (r == null) continue;
+				if (available(r,visible,byKey,disabled)) releases.add(r);
+				else unavailable.add(r.key());
+			}
+			for (var pin : meta.list(actor.tenant(),MetricVersions.PIN,MetricVersions.Retained.class)) {
+				var r = byKey.get(pin.id());
+				if (r == null) continue;
+				if (available(r,visible,byKey,disabled)) retained.add(r);
+				else unavailable.add(r.key());
+			}
 		}
-		var history = edit || review ? meta.list(actor.tenant(), "release", Release.class).stream().map(Asset::body).toList() : List.<Release>of();
-		return new Library(releases, drafts, history, edit, review, actor.has("explore:run") && actor.scope().canQuery(), datasets.weekEnd(),
-			(edit || review) && actor.has("metric:trial") && actor.has("explore:run") && actor.scope().canQuery());
+		boolean manage = edit || review;
+		return new Library(releases, manage ? assets : List.of(), manage ? history : List.of(),
+			edit, review, actor.has("explore:run") && actor.scope().canQuery(), datasets.weekEnd(),
+			manage && actor.has("metric:trial") && actor.has("explore:run") && actor.scope().canQuery(),
+			retained,manage ? blocks : Map.of(), manage ? unavailable : Set.of());
 	}
 
 	private static String ref(Spec spec) {
 		return spec.dataset() + "@" + spec.version();
 	}
 
+	record Selected(Release metric, Definition definition, Map<String,Release> tree) {}
+
+	// 直接取数只解析指定版本及其依赖，授权与目录一致，无须扫描整个租户的历史指标。
+	Selected select(Actor actor, String key) {
+		actor.require("data:read");
+		actor.require("metric:read");
+		var r = resolve(actor.tenant(),key);
+		if (!r.key().equals(key)) throw SalesScope.denied();
+		if (!SALES.contains(r)) {
+			var active = meta.require(actor.tenant(),"metric",r.code(),Metric.class).body().active();
+			if (!r.equals(active) && meta.find(actor.tenant(),MetricVersions.PIN,key,MetricVersions.Retained.class).isEmpty())
+				throw SalesScope.denied();
+		}
+		var d = datasets.published(actor,r.spec().dataset(),r.spec().version());
+		var tree = dependencies(actor,r);
+		if (!hasFields(d,tree)) throw SalesScope.denied();
+		return new Selected(r,d,tree);
+	}
+
 	Release active(Actor actor, String key) {
-		return library(actor).current().stream().filter(r -> r.key().equals(key)).findFirst().orElseThrow(SalesScope::denied);
+		return select(actor,key).metric();
 	}
 
 	// 引用锁定到发布时的版本，不随被引用指标的新版本漂移。
@@ -119,28 +171,48 @@ class Semantics {
 
 	Map<String, Release> dependencies(Actor actor, Release root) {
 		Map<String, Release> resolved = new LinkedHashMap<>();
-		collect(actor.tenant(), root, new HashSet<>(), resolved);
+		var fetched = new java.util.HashMap<String,Release>();
+		collect(key -> fetched.computeIfAbsent(key, k -> resolve(actor.tenant(), k)), root, new HashSet<>(), resolved);
+		versions.check(actor.tenant(),resolved.values());
 		return resolved;
 	}
 
-	private boolean fieldsAllowed(Actor actor, Release root, Definition definition) {
+	void confirm(Actor actor, Map<String,Release> tree) {
+		versions.check(actor.tenant(),tree.values());
+	}
+
+	private static boolean available(Release root, Map<String,Definition> visible, Map<String,Release> byKey, Set<String> disabled) {
+		var definition = visible.get(ref(root.spec()));
+		if (definition == null || !root.equals(byKey.get(root.key()))) return false;
+		Map<String, Release> tree = new LinkedHashMap<>();
+		try {
+			collect(byKey::get, root, new HashSet<>(), tree);
+		} catch (org.springframework.web.server.ResponseStatusException ex) {
+			if (!ex.getStatusCode().is4xxClientError()) throw ex;
+			return false;
+		}
+		return java.util.Collections.disjoint(disabled,tree.keySet()) && hasFields(definition,tree);
+	}
+
+	static boolean hasFields(Definition definition, Map<String,Release> tree) {
 		var keys = definition.fields().stream().map(Field::key).collect(java.util.stream.Collectors.toSet());
-		return dependencies(actor, root).values().stream().map(Release::spec)
+		return tree.values().stream().map(Release::spec)
 			.allMatch(s -> (s.field() == null || keys.contains(s.field())) && (s.filter() == null || keys.contains(s.filter())));
 	}
 
-	private void collect(long tenant, Release r, Set<String> path, Map<String, Release> resolved) {
+	private static void collect(java.util.function.Function<String,Release> fetch, Release r,
+			Set<String> path, Map<String, Release> resolved) {
 		if (!path.add(r.code()) || path.size() > 8) throw SalesPlan.invalid();
 		var s = r.spec();
 		if (s.op().composite()) {
-			var a = resolve(tenant, s.left());
-			var b = resolve(tenant, s.right());
-			if (!ref(a.spec()).equals(ref(s)) || !ref(b.spec()).equals(ref(s))) throw SalesPlan.invalid();
+			var a = fetch.apply(s.left());
+			var b = fetch.apply(s.right());
+			if (a==null || b==null || !ref(a.spec()).equals(ref(s)) || !ref(b.spec()).equals(ref(s))) throw SalesPlan.invalid();
 			if ((s.op() == Op.ADD || s.op() == Op.SUBTRACT) && (!a.spec().unit().equals(b.spec().unit()) || !s.unit().equals(a.spec().unit())))
 				throw SalesPlan.invalid();
 			if (s.op() == Op.PERCENT && (!s.unit().equals("%") || !a.spec().unit().equals(b.spec().unit()))) throw SalesPlan.invalid();
-			collect(tenant, a, path, resolved);
-			collect(tenant, b, path, resolved);
+			collect(fetch, a, path, resolved);
+			collect(fetch, b, path, resolved);
 		}
 		resolved.put(r.key(), r);
 		// 深度优先回溯时父节点也占额度，重复引用的同一版本只计一次。
@@ -156,7 +228,8 @@ class Semantics {
 		words.add(s.name());
 		for (String alias : s.aliases()) if (!Datasets.label(alias) || !words.add(alias)) throw SalesPlan.invalid();
 		var conflicts = new ArrayList<String>();
-		var current = library(actor).current();
+		var lib = library(actor);
+		var current = lib.current();
 		for (var other : current) {
 			if (other.code().equals(id) || !ref(other.spec()).equals(ref(s))) continue;
 			if (words.contains(other.spec().name()) || other.spec().aliases().stream().anyMatch(words::contains))
@@ -169,7 +242,9 @@ class Semantics {
 				&& g.article().terms().stream().anyMatch(words::contains)) conflicts.add("名称或同义词已被发布的业务词条使用");
 		}
 		if (s.op().composite()) {
-			if (s.field() != null || s.filter() != null || s.equalsValue() != null) throw SalesPlan.invalid();
+			if (s.field() != null || s.filter() != null || s.equalsValue() != null || s.left()==null || s.right()==null) throw SalesPlan.invalid();
+			var allowed = lib.executable().map(Release::key).collect(java.util.stream.Collectors.toSet());
+			if (!allowed.contains(s.left()) || !allowed.contains(s.right())) throw SalesScope.denied();
 		} else {
 			if (s.left() != null || s.right() != null) throw SalesPlan.invalid();
 			var field = d.fields().stream().filter(f -> f.key().equals(s.field())).findFirst().orElseThrow(SalesPlan::invalid);
@@ -248,6 +323,7 @@ class Semantics {
 			if (report.policy().rowRatio()) evidence = "已核实逐行比值 · " + evidence;
 			active = new Release(review.id(), active == null ? 1 : active.version() + 1, m.draft(), m.author(), actor.uid(), evidence);
 			meta.save(actor, "release", active.key(), 0, active);
+			versions.retain(actor,m.active(),active);
 		}
 		return meta.save(actor, "metric", review.id(), review.revision(), new Metric(m.draft(), m.author(), false, active, evidence));
 	}
