@@ -9,7 +9,7 @@ import org.springframework.stereotype.Component;
 
 @Component
 class ResultCache {
-	record Key(StaffAccess.Actor actor, Explorer.Query query, Semantics.Release metric, Datasets.Definition dataset, SalesService.Snapshot batch) {
+	record Key(StaffAccess.Actor actor, Explorer.Query query, Semantics.Release metric, Datasets.Definition dataset, SalesService.Snapshot batch, String generation) {
 	}
 	private record Entry(Explorer.Result result, long at) {
 	}
@@ -18,9 +18,9 @@ class ResultCache {
 	private final LongAdder hits = new LongAdder();
 	private final LongAdder misses = new LongAdder();
 
-	// 仅缓存已完成且不可变的账本批次，每个账号和权限版本使用独立键。
+	// 仅缓存已完成且不可变的账本批次和物化版本，每个账号和权限版本使用独立键。
 	Explorer.Result lookup(Key key, Supplier<Explorer.Result> run) {
-		if (key.batch() == null) return run.get();
+		if (key.batch() == null && key.generation() == null) return run.get();
 		synchronized (entries) {
 			var prior = entries.get(key);
 			if (prior != null && System.nanoTime() - prior.at() < Duration.ofMinutes(5).toNanos()) {

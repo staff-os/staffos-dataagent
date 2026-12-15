@@ -104,6 +104,10 @@ class FileSources {
 			throw new IllegalArgumentException("文件数据目录不可用");
 	}
 
+	Path directory() {
+		return root;
+	}
+
 	boolean enabled() {
 		return root != null;
 	}
@@ -181,6 +185,9 @@ class FileSources {
 	void close() throws IOException {
 		if (!temporary) return;
 		try (var entries = Files.newDirectoryStream(root, PREFIX + "*.mv.db")) {
+			for (Path entry : entries) Files.deleteIfExists(entry);
+		}
+		try (var entries = Files.newDirectoryStream(root, "mart_*.mv.db")) {
 			for (Path entry : entries) Files.deleteIfExists(entry);
 		}
 		Files.deleteIfExists(root);

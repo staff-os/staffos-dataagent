@@ -147,8 +147,9 @@ class Explorer {
 		var snapshot = ledger ? sales.snapshot(scope) : null;
 		if (ledger && q.time() != null && (!"posted_day".equals(q.time()) || q.start().isBefore(snapshot.previousStart())
 			|| q.end().isAfter(snapshot.endExclusive()) || prior != null && prior.start().isBefore(snapshot.previousStart()))) throw Metadata.conflict();
-		var cached = cache.lookup(new ResultCache.Key(actor, q, metric, definition, snapshot), () -> {
-			var buckets = datasets.use(actor, definition, table -> {
+		var cached = cache.lookup(new ResultCache.Key(actor, q, metric, definition, snapshot, null), () -> {
+			boolean sumsOnly = tree.values().stream().allMatch(r -> r.spec().op().composite() || r.spec().op() == Op.SUM);
+			return datasets.query(actor, spec.dataset(), spec.version(), definition, sumsOnly, (table, batch) -> {
 				var args = new HashMap<>(ScopedView.parameters(actor));
 				String where = " WHERE " + ScopedView.scope("");
 				if (ledger) {
@@ -163,9 +164,13 @@ class Explorer {
 					where += " AND " + table.quote(filter.getKey()) + "=:" + key;
 				}
 				boolean summarized = rollup && ledger && Semantics.SALES.contains(metric);
-				return execute(table, q, prior, tree, where, args, summarized);
+				var conditions = where;
+				java.util.function.Supplier<Result> compute = () -> {
+					var buckets = execute(table, q, prior, tree, conditions, args, summarized);
+					return result(q, metric, definition.name(), ledger ? snapshot.batch() : batch, prior, buckets);
+				};
+				return batch == null ? compute.get() : cache.lookup(new ResultCache.Key(actor, q, metric, definition, null, batch), compute);
 			});
-			return result(q, metric, definition.name(), ledger ? snapshot.batch() : null, prior, buckets);
 		});
 		if (ledger && !snapshot.equals(sales.snapshot(scope))) throw Metadata.conflict();
 		datasets.published(actor, spec.dataset(), spec.version());

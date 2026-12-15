@@ -328,11 +328,30 @@ def verify_file_connection(call):
     draft = call("metrics/edit",dict(action="submit",revision=0,spec=large),"manager")
     call("metrics/review",dict(id=draft["id"],revision=1,approve=True,evidence="关联金额"),"reviewer")
     combined = dict(metric=draft["id"]+"@1",groups=["related_label","dim_brand"],filters={})
+    started = time.monotonic()
     value = call("explore",combined,"manager")
+    live = time.monotonic()-started
+    def accelerate(action,sid="manager",expected=200):
+        return call("data/accelerate",dict(action=action,id=saved["id"],version=1),sid,expected)
+    accelerate("refresh","analyst",403)
+    assert not accelerate("status")["batch"]
+    generation = accelerate("refresh")
+    assert generation["summaryRows"] == 2 and generation["rows"] == 100000 and generation["indexes"] and generation["bytes"] > 0, generation
+    assert accelerate("status")["batch"] == generation["batch"]
+    started = time.monotonic()
+    hot = call("explore",combined,"manager")
+    elapsed = time.monotonic()-started
+    assert hot["batch"] == generation["batch"] and hot["rows"] == value["rows"] and hot["total"]==value["total"]
+    started = time.monotonic()
+    assert call("explore",combined,"manager")==hot
+    print("物化 10 万行，对账一致。实时/构建/汇总/重复毫秒",round(live*1000),generation["buildMillis"],round(elapsed*1000),round((time.monotonic()-started)*1000))
+    assert not accelerate("clear")["batch"]
+    assert accelerate("refresh")["batch"] != generation["batch"]
     assert value["total"]["value"]==5000050000 and len(value["rows"])==2
     manage("disableSource",revision=1,id=link["source"])
     call("explore",combined,"manager",403)
     manage("enableSource",revision=2,id=link["source"])
+    assert not accelerate("status")["batch"]
     print("PostgreSQL × CSV 关联、预览、复核、分类汇总与双侧依赖校验通过")
     print("StaffOS 文件导入权限、区域限制、类型解析和清理验证通过")
 

@@ -97,6 +97,7 @@ class Datasets {
 
 	private final Metadata meta;
 	private final Warehouse warehouse;
+	private final Materializations marts;
 	private final java.time.Clock clock;
 	private final DataSettings.Settings config;
 	private final FileSources files;
@@ -111,7 +112,8 @@ class Datasets {
 			: java.time.LocalDate.now(clock).with(java.time.temporal.TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY));
 	}
 
-	Datasets(Metadata meta, Warehouse warehouse, java.time.Clock clock, DataSettings.Settings config, FileSources files, DirectConnections direct) {
+	Datasets(Metadata meta, Warehouse warehouse, java.time.Clock clock, DataSettings.Settings config, FileSources files, DirectConnections direct, Materializations marts) {
+		this.marts = marts;
 		this.clock = clock;
 		this.config = config;
 		this.meta = meta;
@@ -281,6 +283,39 @@ class Datasets {
 		var definition = projection(actor, release, available);
 		if (definition == null) throw SalesScope.denied();
 		return definition;
+	}
+
+	private String partition(Actor actor, String id, int version, Definition d) {
+		var revisions = new java.util.TreeMap<String,Integer>();
+		for (var entry : sources(actor.tenant())) {
+			if (!references(d, entry.id())) continue;
+			if (entry.body().disabled()) throw SalesScope.denied();
+			if ("ledger".equals(entry.body().binding())) return null;
+			revisions.put(entry.id(), entry.revision());
+		}
+		return marts.key(actor, id, version, d, revisions);
+	}
+
+	Materializations.State accelerate(Actor actor, Materializations.Request command) {
+		actor.require("data:read");
+		actor.require("data:accelerate");
+		actor.require("data:preview");
+		var d = published(actor, command.id(), command.version());
+		var key = partition(actor, command.id(), command.version(), d);
+		long start = System.nanoTime();
+		return marts.manage(key, command.action(), () -> use(actor, d, table ->
+			marts.build(key, d, actor, table, start, () -> {
+				var current = published(actor, command.id(), command.version());
+				if (!key.equals(partition(actor, command.id(), command.version(), current))) throw Metadata.conflict();
+			})));
+	}
+
+	<T> T query(Actor actor, String id, int version, Definition d, boolean sumsOnly, java.util.function.BiFunction<Table,String,T> read) {
+		if ("ledger".equals(d.source()) || !actor.has("data:accelerate")) return use(actor, d, table -> read.apply(table, null));
+		var key = partition(actor, id, version, d);
+		var result = marts.read(key, sumsOnly, read, () -> use(actor, d, table -> read.apply(table, null)));
+		if (key != null && !key.equals(partition(actor, id, version, d))) throw Metadata.conflict();
+		return result;
 	}
 
 	<T> T use(long tenant, Definition definition, Function<Table, T> action) {

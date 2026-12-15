@@ -54,6 +54,7 @@ class DataController {
 		boolean authorize = actor.steward() && actor.has("access:manage");
 		var result = new LinkedHashMap<String, Object>();
 		result.put("canManage", manage);
+		result.put("canAccelerate", actor.has("data:accelerate") && actor.has("data:preview") && files.enabled());
 		result.put("canDirectConnect", manage && datasets.canDirect());
 		boolean imports = manage && actor.has("data:import") && files.enabled();
 		result.put("canImport", imports);
@@ -98,6 +99,11 @@ class DataController {
 				throw e;
 			}
 		}
+	}
+
+	@PostMapping("/data/accelerate")
+	Materializations.State accelerate(@RequestBody Materializations.Request command, HttpServletRequest request) {
+		return access.checked(request, actor -> datasets.accelerate(actor, command));
 	}
 
 	@PostMapping("/data/profile")

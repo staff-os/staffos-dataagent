@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Acceleration from './Acceleration.vue'
 import { computed, ref } from 'vue'
 import { api, ApiError } from '../sales'
 import { roles, type Asset, type Dataset, type Directory } from '../data'
@@ -59,6 +60,7 @@ async function inspect() {
         <small>扩展明细授权</small><b>{{ related.policies.length }} 条策略</b>
       </div>
     </div>
+    <Acceleration v-if="directory.canAccelerate && definition.source !== 'ledger'" :key="item.id+'@'+item.body.version" :id="item.id" :version="item.body.version" />
     <div class="quality-tools">
       <h2>字段与质量</h2>
       <input type="search" placeholder="查找字段或业务名" v-model="search" aria-label="查找字段" />

@@ -33,7 +33,7 @@ export interface Policy {
   modelFields: Record<string, string[]>
 }
 export interface Directory {
-  canProfile: boolean; canManage: boolean; canAuthorize: boolean; canPreview: boolean; canPublish: boolean; canImport: boolean; canDirectConnect: boolean
+  canAccelerate:boolean; canProfile: boolean; canManage: boolean; canAuthorize: boolean; canPreview: boolean; canPublish: boolean; canImport: boolean; canDirectConnect: boolean
   importScope: Pick<Policy, 'regions' | 'channels'>
   bindings: { key: string; engine: string; schema: string; views: string[] }[]
   sources: Asset<Source>[]

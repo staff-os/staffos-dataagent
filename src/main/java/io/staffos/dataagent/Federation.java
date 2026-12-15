@@ -112,7 +112,7 @@ final class Federation {
 		});
 	}
 
-	private static final class Budget {
+	static final class Budget {
 		private long remaining = 512L * 1024 * 1024;
 
 		Table copy(JdbcTemplate jdbc, String name, Table source, Set<String> keys, Map<String, Object> params) {
