@@ -259,10 +259,33 @@ class ExplorerTest {
 		var review = new Review(draft.id(), 1, true, "账本对账通过");
 		assertThatThrownBy(() -> meta.atomic(() -> semantics.review(a, review))).isInstanceOf(ResponseStatusException.class);
 		meta.atomic(() -> semantics.review(b, review));
-		assertThat(explorer.run(a, query(draft.id() + "@1", Map.of())).total().value()).isEqualByComparingTo("100000000");
+		var total = explorer.run(a, query(draft.id() + "@1", Map.of()));
+		assertThat(total.total().value()).isEqualByComparingTo("100000000");
+		assertThat(total.policy().additive()).isTrue();
+		assertThat(total.rows().get(0).share()).isEqualByComparingTo("55");
 		meta.atomic(() -> semantics.edit(a, new Edit(draft.id(), 2, "restore", null, 1)));
 		var next = meta.atomic(() -> semantics.review(b, new Review(draft.id(), 3, true, "已复核历史口径")));
 		assertThat(next.body().active().version()).isEqualTo(2);
 		assertThatThrownBy(() -> explorer.run(a, query(draft.id() + "@1", Map.of()))).isInstanceOf(ResponseStatusException.class);
+	}
+	@Test
+	void countDistinctVersionNodesWhenReturningToParents() {
+		var editor=actor(81);
+		var pair=new java.util.ArrayList<String>();
+		// 16 个叶子、15 个求和节点，随后再复用同一子树两次。
+		for (int i=0;i<31;i++) {
+			var code="bound_"+i;
+			var s=i<16 ? new Spec(code,List.of(),code,"分","sales",1,Op.SUM,"amount_cents",null,null,null,null)
+				: new Spec(code,List.of(),code,"分","sales",1,Op.ADD,null,null,null,pair.remove(0),pair.remove(0));
+			var release=new Semantics.Release(code,1,s,81,82,"边界");
+			meta.save(editor,"release",release.key(),0,release);
+			pair.add(release.key());
+		}
+		var valid=new Semantics.Release("bound_31",1,new Spec("父项",List.of(),"测试","分","sales",1,Op.ADD,null,null,null,pair.get(0),pair.get(0)),81,82,"边界");
+		meta.save(editor,"release",valid.key(),0,valid);
+		assertThat(semantics.dependencies(editor,valid)).hasSize(32);
+		var extra=new Semantics.Release("bound_32",1,new Spec("父项二",List.of(),"测试","分","sales",1,Op.ADD,null,null,null,valid.key(),valid.key()),81,82,"边界");
+		assertThatThrownBy(()->semantics.dependencies(editor,extra)).isInstanceOf(ResponseStatusException.class);
+		for(int i=0;i<32;i++) meta.save(editor,"release","bound_"+i+"@1",1,null);
 	}
 }

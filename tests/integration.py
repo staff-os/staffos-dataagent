@@ -1955,6 +1955,8 @@ DATAAGENT_DIRECT_TARGETS=POSTGRESQL@warehouse:5432/postgres
         verify_preparation(call, sql, origin)
         verify_file_connection(call, sql, origin)
         verify_metric_tree(call)
+        from metric_checks import verify_metric_rules
+        verify_metric_rules(call, origin)
         if rollup:
             restart_test(call)
         sql("INSERT INTO batches SELECT * FROM batches;")

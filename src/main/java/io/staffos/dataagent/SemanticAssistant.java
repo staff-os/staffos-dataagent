@@ -68,7 +68,22 @@ class SemanticAssistant {
 			"columns", columns, "existing", used.stream().sorted().limit(50).toList());
 		var response = planner.generate(actor.scope(), INSTRUCTION, payload);
 		if (!d.equals(datasets.published(actor, input.dataset(), input.version()))) throw Metadata.conflict();
-		return parse(input, columns, used, response);
+		var ratios = MetricRules.ratios(d);
+		var current = semantics.library(actor).current();
+		return parse(input, columns, used, response).stream().map(p -> {
+			var checks = new ArrayList<>(p.checks());
+			var s = p.spec();
+			boolean duplicate = false;
+			for (var item : current) {
+				if (MetricRules.same(s,item.spec())) {
+					duplicate = true;
+					checks.add("与「" + item.spec().name() + "」计算口径一致，建议直接复用");
+				}
+			}
+			if (ratios.contains(s.field()) && (s.op()==Op.AVG || s.op()==Op.SUM))
+				checks.add("涉及逐行比值，复核时须确认计算方式");
+			return new Proposal(s,checks,p.conflict() || duplicate);
+		}).toList();
 	}
 
 	static List<Proposal> parse(Input input, List<Column> columns, HashSet<String> used, JsonNode response) {

@@ -46,12 +46,12 @@ class MetricController {
 
 	@PostMapping("/metrics/edit")
 	Object edit(@RequestBody Semantics.Edit edit, HttpServletRequest request) {
-		return write(request, actor -> semantics.edit(actor, edit));
+		return write(request, actor -> "diagnose".equals(edit.action()) ? semantics.inspect(actor, edit) : semantics.edit(actor, edit));
 	}
 
 	@PostMapping("/metrics/review")
 	Object review(@RequestBody Semantics.Review review, HttpServletRequest request) {
-		return write(request, actor -> semantics.review(actor, review));
+		return write(request, actor -> "diagnose".equals(review.action()) ? semantics.inspect(actor, review) : semantics.review(actor, review));
 	}
 
 	private Object write(HttpServletRequest request, Function<Actor, Object> action) {

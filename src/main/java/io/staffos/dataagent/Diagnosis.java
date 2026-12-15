@@ -48,8 +48,7 @@ class Diagnosis {
 		if (query.time() != null && query.groups().contains(query.time()))
 			return new Analysis(result, List.of(), factors, "日期轴显示两期真实日期。请按业务维度拆解同组差额。", null);
 		if (result.rows().isEmpty()) return new Analysis(result, List.of(), factors, "请选择维度拆解变化。", null);
-		var op = result.metric().spec().op();
-		if (op != Op.SUM && op != Op.COUNT && !"NET@2".equals(query.metric()))
+		if (!result.policy().additive())
 			return unavailable(result, "此指标不满足分组可加条件，请直接比较各组数值。");
 
 		var drivers = new ArrayList<Driver>();

@@ -97,7 +97,7 @@ class MetricTrees {
 					children.add(branch(left, weight.multiply(w.left(), MC)));
 					children.add(branch(right, weight.multiply(w.right(), MC)));
 				}
-			} else if (s.op() != Op.SUM && s.op() != Op.COUNT) {
+			} else if (!r.policy().additive()) {
 				note = "非可加指标，保留整体影响";
 			} else if (r.query().groups().contains(r.query().time())) {
 				note = "两期日期无法直接对齐，请选择业务维度";

@@ -42,7 +42,10 @@ class Semantics {
 	record Edit(String id, int revision, String action, Spec spec, Integer restore) {
 	}
 
-	record Review(String id, int revision, boolean approve, String evidence) {
+	record Review(String id, int revision, Boolean approve, String evidence, String action, Boolean acknowledgeRatio) {
+		Review(String id, int revision, boolean approve, String evidence) {
+			this(id, revision, approve, evidence, null, null);
+		}
 	}
 
 	record Library(List<Release> current, List<Asset<Metric>> drafts, List<Release> history,
@@ -127,7 +130,7 @@ class Semantics {
 	}
 
 	private void collect(long tenant, Release r, Set<String> path, Map<String, Release> resolved) {
-		if (!path.add(r.code()) || path.size() > 8 || resolved.size() >= 32) throw SalesPlan.invalid();
+		if (!path.add(r.code()) || path.size() > 8) throw SalesPlan.invalid();
 		var s = r.spec();
 		if (s.op().composite()) {
 			var a = resolve(tenant, s.left());
@@ -140,29 +143,33 @@ class Semantics {
 			collect(tenant, b, path, resolved);
 		}
 		resolved.put(r.key(), r);
+		// 深度优先回溯时父节点也占额度，重复引用的同一版本只计一次。
+		if (resolved.size() > 32) throw SalesPlan.invalid();
 		path.remove(r.code());
 	}
 
-	private void validate(Actor actor, String id, Spec s) {
+	private MetricRules.Assessment assess(Actor actor, String id, Spec s) {
 		if (s == null || s.op() == null || !Datasets.label(s.name()) || !Datasets.label(s.unit()) || s.meaning() == null
 			|| s.meaning().isBlank() || s.meaning().length() > 500 || s.aliases() == null || s.aliases().size() > 12) throw SalesPlan.invalid();
 		Definition d = datasets.published(actor, s.dataset(), s.version());
 		var words = new HashSet<String>();
 		words.add(s.name());
 		for (String alias : s.aliases()) if (!Datasets.label(alias) || !words.add(alias)) throw SalesPlan.invalid();
-		for (var other : library(actor).current()) {
+		var conflicts = new ArrayList<String>();
+		var current = library(actor).current();
+		for (var other : current) {
 			if (other.code().equals(id) || !ref(other.spec()).equals(ref(s))) continue;
-			if (words.contains(other.spec().name()) || other.spec().aliases().stream().anyMatch(words::contains)) throw Metadata.conflict();
+			if (words.contains(other.spec().name()) || other.spec().aliases().stream().anyMatch(words::contains))
+				conflicts.add("名称或同义词与「" + other.spec().name() + "」重复");
 		}
 		// 词条和指标共用同一模型内的名称。反向检查避免后发布的指标抢占已审核的业务词。
 		for (var asset : meta.list(actor.tenant(), "guide", Guides.Guide.class)) {
 			var g = asset.body();
 			if (g.status() == Guides.Status.PUBLISHED && g.article() != null && ref(s).equals(g.model())
-				&& g.article().terms().stream().anyMatch(words::contains)) throw Metadata.conflict();
+				&& g.article().terms().stream().anyMatch(words::contains)) conflicts.add("名称或同义词已被发布的业务词条使用");
 		}
 		if (s.op().composite()) {
 			if (s.field() != null || s.filter() != null || s.equalsValue() != null) throw SalesPlan.invalid();
-			dependencies(actor, new Release(id, 0, s, actor.uid(), 0, ""));
 		} else {
 			if (s.left() != null || s.right() != null) throw SalesPlan.invalid();
 			var field = d.fields().stream().filter(f -> f.key().equals(s.field())).findFirst().orElseThrow(SalesPlan::invalid);
@@ -171,6 +178,30 @@ class Semantics {
 			if (s.filter() != null && (!Datasets.label(s.equalsValue()) || d.fields().stream()
 				.noneMatch(f -> f.role() == Role.DIMENSION && f.key().equals(s.filter())))) throw SalesPlan.invalid();
 		}
+		var root = new Release(id, 0, s, actor.uid(), 0, "");
+		var tree = dependencies(actor, root);
+		return MetricRules.assess(d,root,tree,current,conflicts);
+	}
+
+	MetricRules.Assessment inspect(Actor actor, Edit command) {
+		if (!eligible(actor,"edit")) throw SalesScope.denied();
+		if (command.restore()!=null) throw SalesPlan.invalid();
+		if (command.id()==null) {
+			if (command.revision()!=0) throw SalesPlan.invalid();
+			return assess(actor, "draft", command.spec());
+		}
+		var a = meta.require(actor.tenant(), "metric", command.id(), Metric.class);
+		if (a.revision()!=command.revision() || a.body().pending()) throw Metadata.conflict();
+		return assess(actor,a.id(),command.spec());
+	}
+
+	MetricRules.Assessment inspect(Actor actor, Review command) {
+		if (!eligible(actor,"publish")) throw SalesScope.denied();
+		if (command.approve()!=null || command.evidence()!=null || command.acknowledgeRatio()!=null || command.id()==null)
+			throw SalesPlan.invalid();
+		var a = meta.require(actor.tenant(), "metric", command.id(), Metric.class);
+		if (a.revision()!=command.revision() || !a.body().pending()) throw Metadata.conflict();
+		return assess(actor,a.id(),a.body().draft());
 	}
 
 	Metric trialDraft(Actor actor, String id, int revision) {
@@ -181,7 +212,7 @@ class Semantics {
 		if (!actor.scope().canQuery() || !eligible(actor, "edit") && !eligible(actor, "publish")) throw SalesScope.denied();
 		var asset = meta.require(actor.tenant(), "metric", id, Metric.class);
 		if (revision != asset.revision()) throw Metadata.conflict();
-		validate(actor, id, asset.body().draft());
+		assess(actor, id, asset.body().draft()).validateNames();
 		return asset.body();
 	}
 
@@ -196,24 +227,28 @@ class Semantics {
 		if ("restore".equals(edit.action())) {
 			spec = meta.require(actor.tenant(), "release", id + "@" + edit.restore(), Release.class).body().spec();
 		}
-		validate(actor, id, spec);
+		assess(actor, id, spec).validateNames();
 		return meta.save(actor, "metric", id, edit.revision(), new Metric(spec, actor.uid(), !"save".equals(edit.action()),
 			old == null ? null : old.active(), ""));
 	}
 
 	Asset<Metric> review(Actor actor, Review review) {
 		if (!eligible(actor, "publish")) throw SalesScope.denied();
+		if (review.approve()==null || review.action()!=null || review.id()==null) throw SalesPlan.invalid();
 		meta.lockCatalog(actor.tenant());
 		var m = meta.require(actor.tenant(), "metric", review.id(), Metric.class).body();
 		if (!m.pending()) throw Metadata.conflict();
 		if (m.author() == actor.uid()) throw SalesScope.denied();
 		if (review.evidence() == null || review.evidence().isBlank() || review.evidence().length() > 300) throw SalesPlan.invalid();
 		var active = m.active();
+		var evidence = review.evidence().strip();
 		if (review.approve()) {
-			validate(actor, review.id(), m.draft());
-			active = new Release(review.id(), active == null ? 1 : active.version() + 1, m.draft(), m.author(), actor.uid(), review.evidence());
+			var report = assess(actor, review.id(), m.draft());
+			report.approve(Boolean.TRUE.equals(review.acknowledgeRatio()));
+			if (report.policy().rowRatio()) evidence = "已核实逐行比值 · " + evidence;
+			active = new Release(review.id(), active == null ? 1 : active.version() + 1, m.draft(), m.author(), actor.uid(), evidence);
 			meta.save(actor, "release", active.key(), 0, active);
 		}
-		return meta.save(actor, "metric", review.id(), review.revision(), new Metric(m.draft(), m.author(), false, active, review.evidence()));
+		return meta.save(actor, "metric", review.id(), review.revision(), new Metric(m.draft(), m.author(), false, active, evidence));
 	}
 }

@@ -8,6 +8,7 @@ import {
   ops,
   shift,
   type Library,
+  type Assessment,
   type Draft,
   type Release,
   type Result,
@@ -16,6 +17,7 @@ import {
 } from './metrics'
 import SemanticDesigner from './catalog/SemanticDesigner.vue'
 import MetricTrial from './catalog/MetricTrial.vue'
+import MetricAssessment from './catalog/MetricAssessment.vue'
 import FormulaTree from './catalog/FormulaTree.vue'
 import MetricLineage from './catalog/MetricLineage.vue'
 import SourceVerification from './SourceVerification.vue'
@@ -77,6 +79,15 @@ const kind = ref('')
 const filter = ref('')
 const editor = ref<Spec>()
 const original = ref<Asset<Draft>>()
+const assessment=ref<InstanceType<typeof MetricAssessment>>()
+const inspectedSpec=ref<Assessment>()
+const acceptRatio=ref(false)
+function checked(report?:Assessment) {
+  inspectedSpec.value=report
+  acceptRatio.value=false
+}
+const canApprove=computed(()=>inspectedSpec.value&&!inspectedSpec.value.conflicts.length&&!inspectedSpec.value.equivalent.length
+  &&(!inspectedSpec.value.policy.rowRatio||acceptRatio.value)&&note.value.trim())
 const aliases = ref('')
 const note = ref('')
 const selected = ref<Release>()
@@ -139,6 +150,7 @@ function resetAccess() {
   error.value = '试算范围或权限已变化，请重新进入指标中心。'
 }
 function clear() {
+  checked()
   editor.value = undefined
   original.value = undefined
   note.value = ''
@@ -204,29 +216,35 @@ function edit(a?: Asset<Draft>) {
       }
   aliases.value = editor.value!.aliases.join('，')
 }
-function save(action: string, restore?: number) {
-  perform(async () => {
-    const s = editor.value!
-    const id = original.value?.id,
-      revision = original.value?.revision ?? 0
-    if (action === 'approve' || action === 'reject') {
-      await api('metrics/review', { id, revision, approve: action === 'approve', evidence: note.value.trim() })
-    } else {
-      const spec = {
-        ...s,
-        aliases: aliases.value
-          .split(/[,，]/)
-          .map((v) => v.trim())
-          .filter(Boolean),
-        ...(combined(s.op)
-          ? { field: null, filter: null, equalsValue: null }
-          : { left: null, right: null, equalsValue: s.filter ? s.equalsValue : null }),
+const candidate=computed<Spec|undefined>(()=>{
+  const s=editor.value
+  if(!s)return undefined
+  return {
+    ...s,
+    aliases:aliases.value.split(/[,，]/).map(v=>v.trim()).filter(Boolean),
+    ...(combined(s.op)
+      ? {field:null,filter:null,equalsValue:null}
+      : {left:null,right:null,equalsValue:s.filter?s.equalsValue:null}),
+  }
+})
+function save(action:string,restore?:number){
+  perform(async ()=>{
+    const id=original.value?.id,revision=original.value?.revision??0
+    if(action==='approve'|| action==='reject'){
+      if(action==='approve'&&!canApprove.value)return
+      try{
+        await api('metrics/review',{id,revision,approve:action==='approve',evidence:note.value.trim(),acknowledgeRatio:acceptRatio.value})
+      }catch(e){
+        if(e instanceof ApiError&&e.status===409)await assessment.value?.inspect()
+        throw e
       }
-      await api('metrics/edit', { id, revision, action, spec, restore })
+    }else{
+      if(action==='submit'&&!await assessment.value?.beforeSubmit())return
+      await api('metrics/edit',{id,revision,action,spec:candidate.value,restore})
     }
     clear()
     await load()
-    notice.value = '已保存，当前生效版本以发布列表为准。'
+    notice.value='已保存，当前生效版本以发布列表为准。'
   })
 }
 function backToLibrary() {
@@ -492,7 +510,12 @@ perform(load)
               >
               <label v-if="editor.filter">等于<input v-model.trim="editor.equalsValue" /></label>
             </template>
-            <div v-if="library.edit && !original?.body.pending" class="actions">
+            </fieldset>
+          <MetricAssessment v-if="candidate&&((original?.body.pending&&library.review)||(!original?.body.pending&&library.edit))"
+            ref="assessment" :spec="candidate" :id="original?.id" :revision="original?.revision??0" :library="library"
+            :review="!!original?.body.pending" @checked="checked" @revoked="resetAccess"/>
+          <fieldset v-if="library.edit && !original?.body.pending" :disabled="busy">
+            <div class="actions">
               <button @click="save('save')">保存草稿</button
               ><button class="primary" @click="save('submit')">提交复核</button>
             </div>
@@ -500,10 +523,11 @@ perform(load)
           <MetricTrial v-if="original && library.trial" :key="original.id+original.revision" :item="original"
             :fields="fields(original.body.draft.dataset,original.body.draft.version)" :end="library.end" @revoked="resetAccess" />
           <fieldset v-if="original?.body.pending && library.review" :disabled="busy">
-            <label>复核依据<input v-model.trim="note" placeholder="填写对账依据或退回原因" /></label>
+            <label v-if="inspectedSpec?.policy.rowRatio"><input type="checkbox" v-model="acceptRatio" /> 已核实逐行比值的汇总含义及适用范围</label>
+            <label>复核依据<input v-model.trim="note" maxlength="300" placeholder="填写对账依据或退回原因" /></label>
             <div class="actions">
               <button @click="save('reject')">退回</button
-              ><button class="primary" @click="save('approve')">批准发布</button>
+              ><button class="primary" :disabled="!canApprove" @click="save('approve')">批准发布</button>
             </div>
           </fieldset>
           <div class="line" v-for="r in history" :key="key(r)">
@@ -523,6 +547,10 @@ perform(load)
 </template>
 
 <style scoped>
+.editor fieldset { grid-template-columns:minmax(0,1fr) }
+.editor fieldset>label { grid-template-columns:105px minmax(0,1fr) }
+.editor select,.editor fieldset>* { max-width:100%;min-width:0 }
+@media(max-width:520px){.editor fieldset>label {grid-template-columns: minmax(0,1fr)}}
 .params {
   display: flex;
   flex-wrap: wrap;

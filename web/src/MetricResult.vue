@@ -18,4 +18,5 @@ defineProps<{result:Result}>()
     · {{ result.batch || '实时视图' }}
     <template v-if="result.prior"> · 对比区间 [{{ result.prior.start }}, {{ result.prior.end }})</template>
     · 无记录、分母为零或不适用时显示 —</p>
+  <p class="foot" v-if="result.policy">{{result.policy.aggregation}} {{result.policy.missing}}</p>
 </template>

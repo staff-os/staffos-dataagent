@@ -19,8 +19,15 @@ export interface Query {
 export interface Item {
   labels:(string|null)[]; value:number|null; prior:number|null; change:number|null; growth:number|null; share:number|null; rank:number|null
 }
+export interface MetricPolicy {
+  additive:boolean; rowRatio:boolean; aggregation:string; missing:string
+}
+export interface Assessment {
+  policy:MetricPolicy; grain?:string; nodes:number; equivalent:{key:string;name:string;unit:string}[]
+  conflicts:string[]; pinned:string[]; issues:string[]
+}
 export interface Result {
-  query:Query; metric:Release; dataset:string; batch:string|null; total:Item; rows:Item[]; prior?:{start:string;end:string}
+  policy?:MetricPolicy; query:Query; metric:Release; dataset:string; batch:string|null; total:Item; rows:Item[]; prior?:{start:string;end:string}
 }
 export const key = (r:Release) => r.code+'@'+r.version
 export const fmt = (v:number|null, unit='') => v == null ? '—' : v.toLocaleString('zh-CN',{ maximumFractionDigits:6 }) + unit

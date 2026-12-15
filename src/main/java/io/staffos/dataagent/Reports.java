@@ -198,12 +198,14 @@ class Reports {
 			+ (total.growth() == null ? "无可比增长率。" : "较对比期变化 " + amount(total.growth()) + "%。");
 		var evidence = new ArrayList<String>();
 		evidence.add(anomaly ? "变动幅度达到预设阈值 " + t.threshold() + "%，建议核对流水。" : total.growth() == null ? "缺少可比基数，未判断异常。" : "变动幅度低于 " + t.threshold() + "%。");
-		boolean additive = "NET".equals(result.metric().code()) || List.of(Semantics.Op.SUM, Semantics.Op.COUNT).contains(result.metric().spec().op());
+		boolean additive = result.policy().additive();
+		evidence.add(result.policy().aggregation());
 		var ordered = result.rows().stream().filter(row -> row.change() != null).sorted(Comparator.comparing((Item row) -> row.change().abs()).reversed())
 			.toList();
 		String prefix = additive ? "分组差额" : "分组变化（不可加总）";
 		ordered.stream().limit(3).forEach(row -> evidence.add(prefix + " · " + String.join(" / ", row.labels()) + " " + amount(row.change()) + " " + unit));
-		if (additive && total.change() != null && ordered.size() == result.rows().size() && ordered.size() > 3) {
+		if (additive && total.change() != null && ordered.size() == result.rows().size() && ordered.size() > 3
+			&& ordered.stream().map(Item::change).reduce(BigDecimal.ZERO,BigDecimal::add).compareTo(total.change())==0) {
 			var rest = ordered.subList(3, ordered.size()).stream().map(Item::change).reduce(BigDecimal.ZERO, BigDecimal::add);
 			evidence.add("其他分组差额 " + amount(rest) + " " + unit);
 		}

@@ -39,7 +39,7 @@ class Explorer {
 	record Item(List<String> labels, BigDecimal value, BigDecimal prior, BigDecimal change, BigDecimal growth, BigDecimal share, Integer rank) {
 	}
 
-	record Result(Query query, Release metric, String dataset, String batch, Interval prior, Item total, List<Item> rows) {
+	record Result(Query query, Release metric, String dataset, String batch, Interval prior, Item total, List<Item> rows, MetricRules.Policy policy) {
 	}
 
 	record Bucket(boolean prior, boolean total, List<String> labels, BigDecimal value, Map<String, BigDecimal> components) {
@@ -244,14 +244,15 @@ class Explorer {
 						&& LedgerWindow.eligible(actor, table, snapshot, q, checked)
 						? cache.ledger.execute(actor, table, snapshot, q, checked, conditions, args)
 						: execute(table, q, prior, tree, conditions, args, summarized, components != null);
+					var policies = MetricRules.policies(definition,tree);
 					if (components != null) {
 						for (var r : tree.values()) {
 							var input = new Query(r.key(), q.groups(), q.filters(), q.time(), q.start(), q.end(), q.compare());
-							components.put(r.key(), result(input, r, definition.name(), ledger ? snapshot.batch() : batch, prior, buckets));
+							components.put(r.key(), result(input, r, definition.name(), ledger ? snapshot.batch() : batch, prior, buckets, policies.get(r.key())));
 						}
 						return components.get(q.metric());
 					}
-					return result(q, metric, definition.name(), ledger ? snapshot.batch() : batch, prior, buckets);
+					return result(q, metric, definition.name(), ledger ? snapshot.batch() : batch, prior, buckets, policies.get(metric.key()));
 				};
 				return components != null || batch == null ? compute.get() : cache.lookup(new ResultCache.Key(actor, q, metric, definition, null, batch), compute);
 			};
@@ -383,7 +384,7 @@ class Explorer {
 		return new Item(labels, values[0], values[1], delta, growth, calculate(Op.PERCENT, values[0], total), rank);
 	}
 
-	private static Result result(Query query, Release metric, String dataset, String batch, Interval prior, List<Bucket> buckets) {
+	private static Result result(Query query, Release metric, String dataset, String batch, Interval prior, List<Bucket> buckets, MetricRules.Policy policy) {
 		var groups = new LinkedHashMap<List<String>, BigDecimal[]>();
 		var totals = new BigDecimal[2];
 		for (var row : buckets) {
@@ -392,16 +393,15 @@ class Explorer {
 		}
 		if (groups.size() > 500) throw SalesPlan.invalid();
 		var ranked = groups.values().stream().map(v -> v[0]).filter(Objects::nonNull).sorted(Comparator.reverseOrder()).toList();
-		boolean additive = switch (metric.spec().op()) {
-			case COUNT, SUM -> true;
-			default -> "NET".equals(metric.code());
-		};
+		// 分组存在空值时复核合计，不能把缺项误解成占比为零。
+		boolean share = policy.additive() && totals[0] != null && totals[0].signum() > 0
+			&& ranked.stream().reduce(BigDecimal.ZERO, BigDecimal::add).compareTo(totals[0]) == 0;
 		var rows = new ArrayList<Item>();
 		groups.forEach((labels, values) -> {
 			Integer rank = values[0] == null ? null : 1 + (int) ranked.stream().filter(v -> v.compareTo(values[0]) > 0).count();
-			rows.add(item(labels, values, additive ? totals[0] : null, rank));
+			rows.add(item(labels, values, share ? totals[0] : null, rank));
 		});
 		rows.sort(Comparator.comparing(Item::rank, Comparator.nullsLast(Integer::compareTo)).thenComparing(i -> i.labels().toString()));
-		return new Result(query, metric, dataset, batch, prior, item(List.of(), totals, null, null), rows);
+		return new Result(query, metric, dataset, batch, prior, item(List.of(), totals, null, null), rows, policy);
 	}
 }
