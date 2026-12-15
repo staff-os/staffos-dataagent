@@ -20,6 +20,8 @@ import io.staffos.dataagent.StaffAccess.Policy;
 
 @RestController
 class DataController {
+	private final SourceIntake intake;
+	private final Credentials credentials;
 	private final SourceInventory inventory;
 	private final RefreshPlans plans;
 	private final ServiceSchedules schedules;
@@ -30,7 +32,9 @@ class DataController {
 	private final Warehouse warehouse;
 	private final FileSources files;
 
-	DataController(Metadata meta, StaffAccess access, Datasets datasets, Warehouse warehouse, FileSources files, RefreshPlans plans, SourceInventory inventory, ServiceSchedules schedules, ServiceIdentity identity) {
+	DataController(Metadata meta, StaffAccess access, Datasets datasets, Warehouse warehouse, FileSources files, RefreshPlans plans, SourceInventory inventory, ServiceSchedules schedules, ServiceIdentity identity, SourceIntake intake, Credentials credentials) {
+		this.intake = intake;
+		this.credentials = credentials;
 		this.schedules = schedules;
 		this.identity = identity;
 		this.inventory = inventory;
@@ -153,6 +157,10 @@ class DataController {
 	Object manage(@RequestBody Datasets.Command command, HttpServletRequest request) {
 		var actor = access.actor(request);
 		actor.require("data:read");
+		if ("previewIntake".equals(command.action()) || "applyIntake".equals(command.action()))
+			return intake.handle(actor, command.batch(), "applyIntake".equals(command.action()), () -> confirm(request, actor));
+		if ("checkCredential".equals(command.action()) || "rotateCredential".equals(command.action()))
+			return credentials.handle(actor, command, () -> confirm(request, actor));
 		return meta.atomic(() -> {
 			var result = "inventory".equals(command.action()) ? inventory.read(actor) : datasets.manage(actor, command);
 			confirm(request, actor);

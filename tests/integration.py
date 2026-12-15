@@ -583,7 +583,62 @@ def verify_join_models(call, sql):
     print("同连接关联预览、双人发布、分类取数与重复键阻断验证通过")
 
 
-def verify_direct_connection(call, password):
+def verify_intake(call, sql, origin):
+    from sidebar import navigate
+
+    def request(batch, expected=200, action="previewIntake", sid="manager"):
+        return call("data/manage", dict(action=action, revision=0, batch=batch), sid, expected)
+
+    a = dict(binding="stock", name="库存清单", drafts=["join_products_v"], revision=0)
+    b = dict(binding="retail", name="门店清单", drafts=["branch_v"], revision=0)
+    batch = dict(entries=[a, b])
+    request(batch, 403, sid="member")
+    request(dict(entries=[a, a]), 400)
+    request(dict(entries=[dict(a, drafts=["private_v"])]), 403)
+    request(dict(entries=[dict(a, tenant=2)]), 400)
+    before = call("data", sid="manager")
+    preview = request(batch)
+    assert preview["proof"] and len(preview["results"]) == 2
+    assert "password" not in json.dumps(preview)
+    ready = dict(batch, proof=preview["proof"])
+    request(dict(ready, proof="obsolete"), 409, "applyIntake")
+    sql("REVOKE SELECT ON storefront.branch_v FROM reader;")
+    assert not request(batch).get("proof")
+    request(ready, 409, "applyIntake")
+    sql("GRANT SELECT ON storefront.branch_v TO reader;")
+    assert call("data", sid="manager")["sources"] == before["sources"]
+    sql("CREATE OR REPLACE VIEW storefront.branch_v AS SELECT *, 1 AS extra FROM join_sample_v;")
+    request(ready, 409, "applyIntake")
+    with sync_playwright() as driver:
+        browser = driver.chromium.launch()
+        page = browser.new_page(viewport={"width":1440, "height":960})
+        page.context.add_cookies([dict(name="STAFFOS_SID", value="manager", url=origin)])
+        page.goto(origin+"/apps/analytics/")
+        navigate(page, "数据连接")
+        page.get_by_role("button", name="授权范围与批量接入").click()
+        dlg = page.get_by_role("dialog", name="授权范围与批量接入")
+        for entry in [a, b]:
+            dlg.get_by_label("选择连接 "+entry["binding"]).check()
+            dlg.get_by_label("连接名称").fill(entry["name"])
+            dlg.get_by_label("创建草稿 "+entry["drafts"][0]).check()
+        dlg.get_by_role("button", name="预检所选连接").click()
+        expect(dlg.get_by_role("button", name="确认接入")).to_be_enabled(timeout=15000)
+        dlg.locator("summary").last.click()
+        expect(dlg).to_contain_text("extra")
+        page.screenshot(path="target/intake.png",animations="disabled")
+        dlg.get_by_role("button", name="确认接入").click()
+        expect(page.get_by_role("status").filter(has_text="创建 2 个模型草稿")).to_be_visible(timeout=15000)
+        browser.close()
+    request(ready, 409, "applyIntake")
+    after = call("data", sid="manager")
+    assert len(after["datasets"]) == len(before["datasets"]) + 2
+    assert len(after["sources"]) == len(before["sources"]) + 2
+    stock = next(s for s in after["sources"] if s["body"]["binding"] == "stock")
+    request(dict(entries=[dict(a, existing=stock["id"], revision=1)]), 409)
+    print("多库表批量预检、授权撤销、结构漂移、页面接入、重复提交及草稿隔离通过")
+
+
+def verify_direct_connection(call, password, sql, origin):
     def manage(action, expected=200, **values):
         command = dict(action=action, revision=0) | values
         return call("data/manage", command, "manager", expected)
@@ -604,6 +659,40 @@ def verify_direct_connection(call, password):
     manage("inspect", 403, id=source["id"], view="join_products_v")
     updated = manage("saveDirect", id=source["id"], revision=1, source=dict(name="表单重开保存"), direct=dict(settings=settings))
     manage("deleteSource", id=updated["id"], revision=updated["revision"])
+    from sidebar import navigate
+    old, new = secrets.token_hex(18), secrets.token_hex(18)
+    sql(f"CREATE ROLE secondary_reader LOGIN PASSWORD '{old}'; GRANT SELECT ON join_sample_v TO secondary_reader;")
+    link = manage("saveDirect", source=dict(name="配置轮换验收"), direct=dict(settings=dict(settings,username="secondary_reader"),password=old))
+    opts = dict(id=link["id"],revision=1)
+    manage("watch", **opts, version=0, minutes=60)
+    manage("diagnose", **opts)
+    manage("rotateCredential", 503, **opts, direct=dict(password=new))
+    manage("rotateCredential", 400, **opts, direct=direct)
+    assert len(manage("connection", **opts)["credentials"]) == 1
+    assert manage("inspect", id=link["id"], view="join_sample_v")
+    sql(f"ALTER ROLE secondary_reader PASSWORD '{new}';")
+    with sync_playwright() as driver:
+        browser = driver.chromium.launch()
+        page = browser.new_page(viewport={"width":1440,"height":940})
+        page.context.add_cookies([dict(name="STAFFOS_SID",value="manager",url=origin)])
+        page.goto(origin+"/apps/analytics/")
+        navigate(page, "数据连接")
+        page.get_by_role("button", name="配置轮换验收",exact=True).click()
+        dialog = page.get_by_role("dialog")
+        dialog.locator(".rotate summary").click()
+        dialog.get_by_label("新口令",exact=True).fill(new)
+        dialog.get_by_role("button",name="验证新口令").click()
+        expect(dialog.get_by_role("button",name="确认轮换")).to_be_enabled(timeout=15000)
+        dialog.get_by_role("button",name="确认轮换").click()
+        expect(page.get_by_role("status").filter(has_text="已轮换凭据")).to_be_visible(timeout=15000)
+        browser.close()
+    manage("rotateCredential", 409, **opts, direct=dict(password=new))
+    detail = manage("connection", id=link["id"])
+    assert detail["monitor"]["watch"]["body"]["minutes"] == 60 and detail["credentials"][0]["body"]["operation"] == "ROTATE"
+    assert all(k not in json.dumps(detail) for k in [old,new,"encrypted"])
+    assert manage("testDirect", id=link["id"],direct=dict(settings=dict(settings,username="secondary_reader")))["state"] == "READY"
+    manage("deleteSource", id=link["id"],revision=2)
+    print("页面实测密码轮换、异常不写入、审计脱敏、旧修订拒绝和巡检保留通过")
     print("页面配置数据库、目标限制、连接测试、密码保密和复用通过")
 
 
@@ -1159,7 +1248,9 @@ def integration(directory, benchmark=None, rollup=False, offline=False):
                     url="jdbc:postgresql://warehouse:5432/postgres",
                     username="reader",
                     password=password,
-                )
+                ),
+                *[dict(tenant=1,key=k,engine="POSTGRESQL",schema=s,views=[v],url="jdbc:postgresql://warehouse:5432/postgres",username="reader",password=password)
+                  for k,s,v in [("stock","public","join_products_v"),("retail","storefront","branch_v")]],
             ]
         ),
         encoding="utf8",
@@ -1335,6 +1426,10 @@ DATAAGENT_DIRECT_TARGETS=POSTGRESQL@warehouse:5432/postgres
             (1,'华北','线上',3000), (2,'华东','线上',99999)) AS rows(tenant_id,region,channel,cents);
         CREATE VIEW join_sample_v AS SELECT * FROM (VALUES (1,'华东','线上',10000,10), (1,'华东','线下',20000,20),
             (1,'华北','线上',3000,99), (2,'华东','线上',99999,10)) AS rows(tenant_id,region,channel,cents,product_id);
+        CREATE SCHEMA storefront;
+        CREATE VIEW storefront.branch_v AS SELECT * FROM join_sample_v;
+        GRANT USAGE ON SCHEMA storefront TO reader;
+        GRANT SELECT ON storefront.branch_v TO reader;
         CREATE TABLE join_products(tenant_id bigint,region text,channel text,product_id int,category text);
         INSERT INTO join_products VALUES (1,'华东','线上',10,'设备'),(1,'华东','线下',20,'配件'),
             (2,'华东','线上',10,'其他租户'),(2,'华北','线上',99,'跨租户误匹配');
@@ -1380,7 +1475,8 @@ DATAAGENT_DIRECT_TARGETS=POSTGRESQL@warehouse:5432/postgres
         print("智能语义生成、越权、错误聚合和无副作用验证通过")
         verify_center(call, slow_test, sql)
         verify_join_models(call, sql)
-        verify_direct_connection(call, password)
+        verify_direct_connection(call, password, sql, origin)
+        verify_intake(call, sql, origin)
         verify_file_connection(call, sql)
         verify_metric_tree(call)
         if rollup:

@@ -3,6 +3,8 @@ import { computed, ref, watch } from 'vue'
 import ModelPreflight from './catalog/ModelPreflight.vue'
 import ServiceDesk from './catalog/ServiceDesk.vue'
 import SourceBrowser from './catalog/SourceBrowser.vue'
+import SourceIntake from './catalog/SourceIntake.vue'
+import CredentialRotation from './catalog/CredentialRotation.vue'
 import SourceMonitor from './catalog/SourceMonitor.vue'
 import ConnectionHealth from './catalog/ConnectionHealth.vue'
 import KeyPairs from './catalog/KeyPairs.vue'
@@ -284,6 +286,10 @@ async function perform(task: () => Promise<void>) {
   } finally {
     busy.value = false
   }
+}
+function connectionDone(text:string) {
+  close()
+  perform(async()=>{await refresh(); status.value=text})
 }
 async function refresh() {
   const data = await api<Directory>('data')
@@ -617,6 +623,7 @@ perform(refresh).then(() => {
       <div class="controls">
         <input v-if="!access" v-model="keyword" :placeholder="'搜索' + title" type="search" />
         <button :disabled="busy" @click="perform(refresh)">刷新</button>
+        <SourceIntake v-if="sources&&directory?.canManage" :directory="directory" :disabled="busy" @revoked="revoked" @done="connectionDone" />
         <button v-if="allowed" class="primary" :disabled="busy" @click="edit()">新增{{ title }}</button>
       </div>
     </div>
@@ -791,6 +798,7 @@ perform(refresh).then(() => {
             {{ sourceDetail.detail.direct.host }}:{{ sourceDetail.detail.direct.port }}/{{ sourceDetail.detail.direct.database }}
             <span v-if="sourceDetail.detail.direct.tls"> · TLS</span>
           </p>
+          <CredentialRotation v-if="sourceDetail.detail.direct && directory.canDirectConnect" :item="sourceDetail.item" :detail="sourceDetail.detail" @done="connectionDone" @revoked="revoked" />
           <SourceMonitor v-if="!sourceDetail.item.body.disabled" :key="sourceDetail.detail.monitor.watch.revision" :monitor="sourceDetail.detail.monitor" @change="monitorAction" />
           <p v-if="sourceDetail.item.body.purpose">{{ sourceDetail.item.body.purpose }}</p>
           <label>授权视图

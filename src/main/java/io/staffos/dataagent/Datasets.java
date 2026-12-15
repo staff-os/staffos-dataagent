@@ -86,10 +86,14 @@ class Datasets {
 	}
 
 	record ConnectionDetail(List<Metadata.Change<Source>> changes, List<Metadata.Change<ConnectionCheck>> checks,
-		FileSources.Snapshot file, DirectConnections.Settings direct, SourceWatch.Detail monitor) {
+		FileSources.Snapshot file, DirectConnections.Settings direct, SourceWatch.Detail monitor, List<Metadata.Change<Credentials.Event>> credentials) {
 	}
 
-	record Command(String action, String id, int revision, Source source, Definition dataset, String view, DirectConnections.Input direct, Integer version, Integer minutes) {
+	record Command(String action, String id, int revision, Source source, Definition dataset, String view, DirectConnections.Input direct, Integer version, Integer minutes, SourceIntake.Batch batch) {
+		Command(String action, String id, int revision, Source source, Definition dataset, String view, DirectConnections.Input direct, Integer version, Integer minutes) {
+			this(action, id, revision, source, dataset, view, direct, version, minutes, null);
+		}
+
 		Command(String action, String id, int revision, Source source, Definition dataset, String view) {
 			this(action, id, revision, source, dataset, view, null, null, null);
 		}
@@ -484,7 +488,7 @@ class Datasets {
 		return d;
 	}
 
-	private static void checkDefinition(Definition d) {
+	static void checkDefinition(Definition d) {
 		if (d == null || !label(d.name()) || d.view() == null || d.fields() == null || d.fields().isEmpty()
 			|| d.fields().size() > 64 || d.grain() != null && !label(d.grain())
 			|| d.fields().stream().anyMatch(f -> f == null || f.key() == null)) throw SalesPlan.invalid();
@@ -533,7 +537,8 @@ class Datasets {
 			return new ConnectionDetail(meta.changes(tenant, "source", command.id(), Source.class),
 				meta.changes(tenant, "source-check", command.id(), ConnectionCheck.class),
 				FileSources.isBinding(source.binding()) ? files.snapshot(tenant, source.binding()) : null,
-				DirectConnections.isBinding(source.binding()) ? direct.settings(tenant, source.binding()) : null, watch.detail(tenant, command.id()));
+				DirectConnections.isBinding(source.binding()) ? direct.settings(tenant, source.binding()) : null, watch.detail(tenant, command.id()),
+				meta.changes(tenant, Credentials.KIND, command.id(), Credentials.Event.class));
 		}
 		meta.lockCatalog(tenant);
 		return switch (command.action()) {
@@ -558,7 +563,11 @@ class Datasets {
 					.ifPresent(w -> meta.save(actor, SourceWatch.KIND, w.id(), w.revision(), null));
 				meta.save(actor, "source", command.id(), command.revision(), null);
 				if (FileSources.isBinding(stored.body().binding())) files.delete(actor, stored.body().binding());
-				if (DirectConnections.isBinding(stored.body().binding())) direct.delete(tenant, stored.body().binding());
+				if (DirectConnections.isBinding(stored.body().binding())) {
+					direct.delete(tenant, stored.body().binding());
+					meta.find(tenant, Credentials.KIND, stored.id(), Credentials.Event.class)
+						.ifPresent(c -> meta.save(actor, Credentials.KIND, c.id(), c.revision(), null));
+				}
 				yield Map.of("deleted", true);
 			}
 			case "restoreVersion" -> {
@@ -650,6 +659,8 @@ class Datasets {
 		var source = new Source(input.name(), prepared.spec().key(), input.purpose(), stored != null && stored.body().disabled());
 		var saved = meta.save(actor, "source", command.id(), command.revision(), source);
 		recordCheck(actor, saved.id(), new ConnectionCheck(source.binding(), saved.revision(), state, Instant.now(clock)));
+		if (command.direct().password() != null && !command.direct().password().isEmpty())
+			Credentials.log(meta, actor, saved, stored == null ? "REGISTER" : "UPDATE");
 		return saved;
 	}
 

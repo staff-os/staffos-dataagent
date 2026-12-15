@@ -163,6 +163,10 @@ class Warehouse {
 		}
 	}
 
+	List<ConnectionSpec> registry(long tenant) {
+		return connections(tenant);
+	}
+
 	List<Binding> bindings(long tenant) {
 		var list = new ArrayList<Binding>();
 		list.add(new Binding(tenant, "ledger", config.demo() ? Engine.H2 : Engine.POSTGRESQL, "", List.of("sales_event_v")));

@@ -27,6 +27,7 @@ final class ExternalPools {
 		final HikariDataSource pool;
 		long touched;
 		int borrowers;
+		boolean retired;
 		Entry(HikariDataSource pool) { this.pool = pool; }
 	}
 
@@ -88,9 +89,20 @@ final class ExternalPools {
 		} finally {
 			synchronized (this) {
 				entry.borrowers--;
+				if (entry.retired && entry.borrowers == 0) entry.pool.close();
 				entry.touched = System.nanoTime();
 			}
 		}
+	}
+
+	synchronized void retire(long tenant, String key) {
+		pools.entrySet().removeIf(row -> {
+			if (row.getKey().tenant() != tenant || !row.getKey().key().equals(key)) return false;
+			var entry = row.getValue();
+			if (entry.borrowers == 0) entry.pool.close();
+			else entry.retired = true;
+			return true;
+		});
 	}
 
 	synchronized Stats stats(ConnectionSpec spec) {

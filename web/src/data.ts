@@ -31,6 +31,7 @@ export interface ConnectionDetail {
   changes: Change<Source>[]
   checks: Change<ConnectionCheck>[]
   file?: { engine: 'CSV' | 'EXCEL'; sheet?: string; rows: number }
+  credentials:Change<{sourceRevision:number;operation:string}>[]
   direct?: DirectSettings
 }
 export interface ModelImpact { metrics: number; studies: number; boards: number; subscriptions: number; policies: number }
