@@ -20,6 +20,7 @@ import io.staffos.dataagent.StaffAccess.Policy;
 
 @RestController
 class DataController {
+	private final SourceInventory inventory;
 	private final RefreshPlans plans;
 	private final Metadata meta;
 	private final StaffAccess access;
@@ -27,7 +28,8 @@ class DataController {
 	private final Warehouse warehouse;
 	private final FileSources files;
 
-	DataController(Metadata meta, StaffAccess access, Datasets datasets, Warehouse warehouse, FileSources files, RefreshPlans plans) {
+	DataController(Metadata meta, StaffAccess access, Datasets datasets, Warehouse warehouse, FileSources files, RefreshPlans plans, SourceInventory inventory) {
+		this.inventory = inventory;
 		this.plans = plans;
 		this.meta = meta;
 		this.access = access;
@@ -145,7 +147,7 @@ class DataController {
 		var actor = access.actor(request);
 		actor.require("data:read");
 		return meta.atomic(() -> {
-			var result = datasets.manage(actor, command);
+			var result = "inventory".equals(command.action()) ? inventory.read(actor) : datasets.manage(actor, command);
 			confirm(request, actor);
 			return result;
 		});

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import ModelPreflight from './catalog/ModelPreflight.vue'
+import SourceBrowser from './catalog/SourceBrowser.vue'
 import SourceMonitor from './catalog/SourceMonitor.vue'
 import ConnectionHealth from './catalog/ConnectionHealth.vue'
 import ModelMap from './catalog/ModelMap.vue'
@@ -652,8 +653,10 @@ perform(refresh).then(() => {
       </template>
     </div>
     <ConnectionHealth v-if="sources && directory?.canManage" :items="sourceResults" :checks="directory.checks" :busy="busy"
-      @running="busy = $event" @checked="(key,result) => { if (directory) directory.checks[key] = result }"
+      @running="value=>{ busy=value; if(!value) perform(refresh) }" @checked="(key,result) => { if (directory) directory.checks[key] = result }"
       @revoked="revoked" @inspect="openConnection" />
+    <SourceBrowser v-if="sources && directory?.canManage" :directory="directory" :items="sourceResults" :busy="busy"
+      @open="openConnection" @create="emit('createModel',$event)" @revoked="revoked" />
     <section v-if="directory" class="sheet table" :inert="sources && busy">
       <table v-if="sources">
         <thead>

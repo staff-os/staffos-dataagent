@@ -137,3 +137,9 @@ python3 tests/jdbc_source_probe.py CLICKHOUSE target/staffos-dataagent.jar targe
 4. 接口沿用 POST /data/accelerate。读取状态、计划及执行需 data:read、data:preview、data:accelerate 与模型版本授权，质量规则另需 data:profile。settings 返回当前修订；savePolicy 与 resume 需传当前 revision。refresh 强制全量，incremental 采用保存的窗口。服务端重新确定列、权限范围和分区，切换前复核会话与分区。未增加平台权限。
 
 跨源建模时日期条件下推至主表，维表在授权范围内完整重读并检查唯一性。候选文件仍需本地复制、合并、全量校验并重建索引和汇总。增量减少主表读取，不承诺同等比例缩短总耗时。使用 `python tests/integration.py --rollup --large` 验证 30 万行两日数据、单日窗口金额、重复键失败回退和访问限制。
+
+## 授权视图目录与影响分析
+
+在「数据连接」按类型、状态和名称筛选，执行「检查筛选结果」批量同步元数据。点击「浏览视图与字段」，可按连接、模式、视图、物理列、业务名、模型或指标搜索，也可只看变动或已经被引用的字段。每页 8 个视图。在目录中可打开连接或直接以某个视图新建模型。读取目录不会扩大连接白名单，未同步的视图只显示入口。
+
+目录通过 POST /data/manage 的 inventory 动作读取当前租户授权清单，要求 data:manage 和 data:read。实现参考 QwenPaw-Data 的 datasource_service.list_metadata_page 与 table_column_service.list_by_table。使用前一次成功巡检的字段快照，失败时标明时效。未确认的移除列也保留在比较结果中。只分析可见模型版本和草稿，关联键变动会影响匹配的行，按整版模型列出相关指标；其他列沿输出别名、计算字段、筛选和组合公式追踪。缺少 metric:read 时不返回指标名称。已确认变更会建立新基准，不修改已有模型。

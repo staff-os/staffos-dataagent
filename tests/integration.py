@@ -131,6 +131,11 @@ def verify_center(call, slow_test, sql):
     try:
         manage("diagnose", id=key, revision=1)
         drift = manage("connection",id=key)["monitor"]["watch"]["body"]
+        call("data/manage",dict(action="inventory",revision=0),"analyst",403)
+        snapshot = manage("inventory")
+        table = next(v for v in snapshot["views"] if v["source"]==key and v["view"]=="orders_v")
+        assert {c["name"]:c["change"] for c in table["columns"] if c["change"]}=={"amount_in_cents":"新增","cents":"移除"}
+        assert "jdbc:" not in json.dumps(snapshot)
         assert {c["column"] for c in drift["changes"]} == {"orders_v.cents","orders_v.amount_in_cents"}
         sql("REVOKE SELECT ON orders_v FROM reader;")
         try:
