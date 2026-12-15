@@ -90,6 +90,21 @@ class SalesExample(unittest.TestCase):
         self.assertEqual(list(map(net, self.periods("华东", channel="线上"))),
                          [45 * UNIT, 25 * UNIT])
 
+    def test_weekly_review(self):
+        # 区域贡献包含抵消项，两种华东拆分都应分别对平同一笔差额。
+        def delta(*regions, channel=None):
+            before, after = map(net, self.periods(*regions, channel=channel))
+            return after - before
+
+        total = delta("华东", "华北")
+        east, north = delta("华东"), delta("华北")
+        self.assertEqual((east * 100, north * 100), (125 * total, -25 * total))
+        old, new = self.periods("华东")
+        self.assertEqual((new[0] - old[0]) - (new[1] - old[1]), east)
+        online, offline = (delta("华东", channel=name) for name in ("线上", "线下"))
+        self.assertEqual((online, offline), (-20 * UNIT, -5 * UNIT))
+        self.assertEqual(online + offline, east)
+
     def test_tenants_and_empty_grant(self):
         self.assertEqual(net(self.periods("华东", tenant=2)[1]), 99 * UNIT)
         with self.assertRaises(PermissionError):

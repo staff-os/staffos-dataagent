@@ -1,3 +1,4 @@
+
 package io.staffos.dataagent;
 
 import java.time.Instant;
@@ -27,6 +28,7 @@ import io.staffos.dataagent.Warehouse.Role;
 class Dialog {
 	record Context(Query query, String batch) {
 	}
+
 	record Ask(String dataset, int version, String question, String parent, Context context) {
 	}
 
@@ -59,6 +61,7 @@ class Dialog {
 	}
 
 	private Set<String> allowed(Actor a) {
+		a.require("data:read");
 		a.require("chat:history");
 		a.require("chat:plan");
 		if (!a.scope().canAsk()) throw SalesScope.denied();
@@ -76,8 +79,8 @@ class Dialog {
 
 	History history(Actor a) {
 		var keys = allowed(a);
-		return new History(meta.personal(a, "dialog", Turn.class).stream().filter(t -> visible(a, t, keys)).limit(40).toList(),
-			a.has("run:rate"), planner.enabled());
+		return new History(meta.personal(a, "dialog", Turn.class).stream().filter(t -> visible(a, t, keys)).limit(40).toList(), a.has("run:rate"),
+			planner.enabled());
 	}
 
 	private Asset<Turn> owned(Actor a, String id) {
@@ -90,8 +93,8 @@ class Dialog {
 		a.require("run:rate");
 		if (!Set.of("正确", "指标错误", "条件错误", "结果有误", "其他").contains(String.valueOf(f.rating()))) throw SalesPlan.invalid();
 		var t = owned(a, f.id()).body();
-		return meta.save(a, "dialog", f.id(), f.revision(), new Turn(t.dataset(), t.version(), t.parent(), t.title(), t.intent(), t.query(),
-			t.batch(), t.created(), f.rating()));
+		return meta.save(a, "dialog", f.id(), f.revision(),
+			new Turn(t.dataset(), t.version(), t.parent(), t.title(), t.intent(), t.query(), t.batch(), t.created(), f.rating()));
 	}
 
 	// 从分析页转入时只接受问数协议能完整表达的条件，所有字段和范围再次按登录身份解析。
@@ -101,11 +104,11 @@ class Dialog {
 		var q = req.context().query();
 		if (q == null || req.parent() != null) throw SalesPlan.invalid();
 		explorer.validate(actor, q);
-		if (q.groups().size() > 1 || q.time() != null && !q.time().equals(date)
-			|| !Set.of("region", "channel").containsAll(q.filters().keySet())) throw SalesPlan.invalid();
+		if (q.groups().size() > 1 || q.time() != null && !q.time().equals(date) || !Set.of("region", "channel").containsAll(q.filters().keySet()))
+			throw SalesPlan.invalid();
 		String metric = metrics.stream().filter(m -> m.key().equals(q.metric())).map(m -> m.spec().name()).findFirst().orElseThrow(SalesScope::denied);
-		String group = q.groups().isEmpty() ? null : groups.stream().filter(g -> g.key().equals(q.groups().get(0)))
-			.map(Field::name).findFirst().orElseThrow(SalesScope::denied);
+		String group = q.groups().isEmpty() ? null
+			: groups.stream().filter(g -> g.key().equals(q.groups().get(0))).map(Field::name).findFirst().orElseThrow(SalesScope::denied);
 		Period period = q.start() == null ? Period.ALL : Period.KEEP;
 		var intent = new Intent(metric, group, q.filters().get("region"), q.filters().get("channel"), period, q.compare() == null ? Compare.NONE : q.compare());
 		return new Turn(req.dataset(), req.version(), null, metric, intent, q, req.context().batch(), Instant.now(), null);
@@ -115,7 +118,8 @@ class Dialog {
 		allowed(a);
 		if (req.question() == null || req.question().isBlank() || req.question().length() > 180) throw SalesPlan.invalid();
 		var definition = datasets.published(a, req.dataset(), req.version());
-		var metrics = semantics.library(a).current().stream().filter(r -> r.spec().dataset().equals(req.dataset()) && r.spec().version() == req.version()).toList();
+		var metrics = semantics.library(a).current().stream().filter(r -> r.spec().dataset().equals(req.dataset()) && r.spec().version() == req.version())
+			.toList();
 		if (metrics.isEmpty()) throw SalesScope.denied();
 		var fields = definition.fields();
 		var groups = fields.stream().filter(f -> f.role() == Role.DIMENSION || f.role() == Role.TIME).toList();
@@ -129,7 +133,8 @@ class Dialog {
 		var suggestions = new ArrayList<String>();
 		if (!groups.isEmpty()) {
 			String g = groups.stream().filter(f -> f.key().equals("region")).findFirst().orElse(groups.get(0)).name();
-			for (Release r : metrics.stream().limit(3).toList()) suggestions.add((date == null ? "" : "上周") + r.spec().name() + "按" + g + "拆分");
+			for (Release r : metrics.stream().limit(3).toList())
+				suggestions.add((date == null ? "" : "上周") + r.spec().name() + "按" + g + "拆分");
 		}
 		var plan = model.plan(a.scope(), req.question().strip(), previous == null ? null : previous.intent(), options);
 		if (plan == null) return new Reply(null, "请明确指标和时间范围，或选择下方示例。", null, null, suggestions);
@@ -145,7 +150,10 @@ class Dialog {
 				end = datasets.today().withDayOfMonth(1);
 				start = end.minusMonths(1);
 			}
-			case ALL -> { start = null; end = null; }
+			case ALL -> {
+				start = null;
+				end = null;
+			}
 			case KEEP -> {
 				if (previous == null) throw SalesPlan.invalid();
 				start = previous.query().start();
@@ -157,16 +165,20 @@ class Dialog {
 		var filters = new HashMap<String, String>();
 		if (plan.region() != null) filters.put("region", plan.region());
 		if (plan.channel() != null) filters.put("channel", plan.channel());
-		Query query = new Query(metric.key(), group == null ? List.of() : List.of(group.key()), filters, start == null ? null : date, start, end, plan.compare());
+		Query query = new Query(metric.key(), group == null ? List.of() : List.of(group.key()), filters, start == null ? null : date, start, end,
+			plan.compare());
 		confirm.run();
 		var result = explorer.run(a, query);
 		confirm.run();
 		if (previous != null && !Objects.equals(result.batch(), previous.batch())) throw Metadata.conflict();
-		var intent = plan.period() == Period.KEEP ? new Intent(plan.metric(), plan.group(), plan.region(), plan.channel(), previous.intent().period(),
-			plan.compare()) : plan;
+		var intent = plan.period() == Period.KEEP
+			? new Intent(plan.metric(), plan.group(), plan.region(), plan.channel(), previous.intent().period(), plan.compare())
+			: plan;
 		// 历史只保留结构化口径，避免把用户原文、模型原文或业务结果写入元数据库。
-		var title = metric.spec().name() + (plan.group() == null ? " · 合计" : " · 按" + plan.group()) + (filters.isEmpty() ? "" : " · " + String.join(" / ", filters.values()));
-		var saved = meta.save(a, "dialog", null, 0, new Turn(req.dataset(), req.version(), req.parent(), title, intent, query, result.batch(), Instant.now(), null));
+		var title = metric.spec().name() + (plan.group() == null ? " · 合计" : " · 按" + plan.group())
+			+ (filters.isEmpty() ? "" : " · " + String.join(" / ", filters.values()));
+		var saved = meta.save(a, "dialog", null, 0,
+			new Turn(req.dataset(), req.version(), req.parent(), title, intent, query, result.batch(), Instant.now(), null));
 		if (!options.regions().isEmpty()) suggestions.add(0, "只看" + options.regions().get(0));
 		if (!options.channels().isEmpty()) suggestions.add(0, "只看" + options.channels().get(0));
 		String chart = group == null ? "NUMBER" : group.role() == Role.TIME ? "LINE" : result.rows().size() > 15 ? "TABLE" : "BAR";

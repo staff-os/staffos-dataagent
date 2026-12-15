@@ -1,3 +1,4 @@
+
 package io.staffos.dataagent;
 
 import java.sql.PreparedStatement;
@@ -14,6 +15,10 @@ final class QueryControl {
 	static final ThreadLocal<QueryControl> ACTIVE = new ThreadLocal<>();
 	private volatile PreparedStatement active;
 	private volatile boolean cancelled;
+
+	boolean cancelled() {
+		return cancelled;
+	}
 
 	void cancel() {
 		cancelled = true;

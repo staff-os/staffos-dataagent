@@ -16,8 +16,10 @@ from playwright.sync_api import expect, sync_playwright
 
 
 def verify(origin):
-    def call(path, payload=None, sid="analyst", expected=200, origin_header=origin):
+    def call(path, payload=None, sid="analyst", expected=200, origin_header=origin, submission=None):
         headers = {"Content-Type": "application/json", "X-Analytics-Request": "1", "Origin": origin_header}
+        if submission:
+            headers["Idempotency-Key"] = submission
         if sid:
             headers["Cookie"] = "irrelevant=1; STAFFOS_SID=" + sid
         if isinstance(payload, bytes):
@@ -537,6 +539,203 @@ def verify_metrics(call):
     print("十项指标共三十组 PostgreSQL 对账通过")
 
 
+def verify_request_ui(origin, ticket_id):
+    with sync_playwright() as driver:
+        browser = driver.chromium.launch()
+        requester = browser.new_page()
+        requester.context.add_cookies([dict(name="STAFFOS_SID", value="candidate", url=origin)])
+        requester.goto(origin + "/apps/analytics/")
+        expect(requester.get_by_label("申请用途")).to_be_visible()
+        expect(requester.locator(".hub")).to_contain_text("周会复核")
+        expect(requester.locator("body")).not_to_contain_text("华北")
+        expect(requester.locator(".score")).to_have_count(0)
+        reviewer = browser.new_page()
+        reviewer.context.add_cookies([dict(name="STAFFOS_SID", value="manager", url=origin)])
+        reviewer.goto(origin + "/apps/analytics/#review=" + ticket_id)
+        expect(reviewer.get_by_role("button", name="批准并保存授权")).to_be_visible()
+        expect(reviewer.get_by_label("StaffOS 编号")).to_have_value("106")
+        expect(reviewer.get_by_label("StaffOS 编号")).to_be_disabled()
+        browser.close()
+
+
+def verify_tasks(call, sql, origin):
+    from datetime import date, timedelta
+
+    def execute(query, **kw):
+        return dict(id=secrets.token_hex(18), query=query, chart="BAR", **kw)
+
+    assert not call("catalog", sid="nodata")["dialog"]
+    call("dialog", sid="nodata", expected=403)
+    call("tasks", sid="viewer", expected=403)
+    call("requests", sid="viewer", expected=403)
+    call("catalog", sid="candidate", expected=403)
+    assert call("requests", sid="candidate") == dict(items=[], submit=True)
+    for action in ("cancel", "reject", "approve"):
+        ticket = call("requests", dict(purpose="周会复核", revision=0), "candidate")
+        item = dict(id=ticket["id"], revision=1)
+        assert call("requests", dict(purpose="周会复核", revision=0), "candidate") == ticket
+        assert call("requests/inbox", sid="manager")[0]["owner"] == 106
+        call("requests/inbox", sid="candidate", expected=403)
+        call("requests", item, "reviewer", 403)
+        call("requests", dict(item, tenantId=2), "candidate", 400)
+        call("metrics", sid="candidate", expected=403)
+        if action == "cancel":
+            assert call("requests", item, "candidate")["body"]["state"] == "CANCELLED"
+        elif action == "reject":
+            assert call("requests/reject", item, "reviewer")["body"]["state"] == "REJECTED"
+        else:
+            policy = dict(
+                subject="USER",
+                member=106,
+                enabled=True,
+                regions=["华东"],
+                channels=["线上", "线下"],
+                metrics=["NET", "PAID", "REFUND"],
+                dimensions=["REGION", "CHANNEL"],
+                datasets=["sales@1"],
+            )
+            verify_request_ui(origin, item["id"])
+            grant = dict(revision=0, requestId=item["id"], requestRevision=1)
+            call("data/access", dict(grant, policy=dict(policy, member=104)), "manager", 403)
+            call("data/access", dict(grant, policy=policy), "manager")
+            call("data/access", dict(grant, policy=policy), "manager", 409)
+            assert call("requests", sid="candidate")["items"][0]["body"]["state"] == "APPROVED"
+    assert not call("requests/inbox", sid="manager")
+    info = call("catalog", sid="candidate")
+    assert info["regions"] == ["华东"] and info["dialog"]
+    end = date.fromisoformat(call("metrics", sid="manager")["end"])
+    q = dict(
+        metric="NET@2",
+        groups=["region"],
+        filters={},
+        time="posted_day",
+        start=str(end - timedelta(days=7)),
+        end=str(end),
+        compare="PREVIOUS",
+    )
+    data = execute(q)
+    out = call("tasks/run", data, "manager")
+    assert out["node"]["state"] == "READY"
+    total = out["analysis"]["result"]["total"]
+    assert (total["value"], total["prior"]) == (80000000, 100000000)
+    assert not call("tasks/run", data, "manager").get("analysis")
+    call("tasks/run", dict(data, query=dict(q, groups=[])), "manager", 409)
+    call("tasks/run", dict(data, sql="invalid"), "manager", 400)
+    follow = execute(dict(q, filters={"region": "华东"}), parent=data["id"])
+    call("tasks/run", follow, "reviewer", 403)
+    assert call("tasks/run", follow, "manager")["analysis"]["result"]["total"]["value"] == 35000000
+    assert call("tasks/run", execute(q, batch="stale"), "manager")["node"]["state"] == "CHANGED"
+    assert call("tasks/run", execute(q, clarify=True), "manager")["node"]["state"] == "CLARIFY"
+    call("tasks/run", execute(dict(q, filters={"region": "华北"})), "candidate", 403)
+    assert call("tasks/run", execute(q), "candidate")["analysis"]["result"]["total"]["value"] == 35000000
+    assert "80000000" not in json.dumps(call("tasks", sid="manager"))
+    assert call("tasks/feedback", dict(id=data["id"], category="口径"), "manager")
+    call("tasks/feedback", dict(id=data["id"], category="正确"), "reviewer", 403)
+    assert any(n.get("rating") == "口径" for n in call("tasks", sid="manager"))
+    assert call("calendar", sid="manager") == dict(available=True, enabled=False)
+    call("calendar/call", q, "manager", 403)
+    call("calendar/enable", dict(enabled=True), "manager")
+    assert call("calendar/call", q, "manager")["source"] == "活动登记表"
+    call("calendar/call", dict(q, start="2000-01-01", end="2000-01-08"), "manager", 502)
+    call("calendar/call", q, "reviewer", 403)
+    call("calendar/enable", dict(enabled=False), "manager")
+    call("calendar/call", q, "manager", 403)
+    book = call(
+        "studies/save",
+        dict(
+            revision=0,
+            remove=False,
+            title="可复用流程",
+            steps=[dict(query=q, chart="BAR"), dict(query=follow["query"], chart="TABLE", parent=0)],
+        ),
+        "manager",
+    )
+    for kind in ("KNOWLEDGE", "SKILL", "RECOMMEND"):
+        guide = call(
+            "guides/submit",
+            dict(
+                kind=kind,
+                title="净销售额复核",
+                source="财务口径",
+                metric="NET@2",
+                study=book["id"],
+                revision=1,
+            ),
+            "manager",
+        )
+        assert not any(g["id"] == guide["id"] for g in call("guides", sid="candidate")["items"])
+        audit = dict(id=guide["id"], revision=1, status="PUBLISHED")
+        assert guide["id"] not in call("guides", sid="manager")["reviewable"]
+        assert guide["id"] in call("guides", sid="reviewer")["reviewable"]
+        call("guides/review", audit, "manager", 403)
+        call("guides/review", audit, "reviewer")
+        assert any(g["id"] == guide["id"] for g in call("guides", sid="candidate")["items"])
+        start = dict(id=guide["id"], revision=2)
+        if kind == "SKILL":
+            result = call("guides/run", start, "candidate")
+            assert [r["result"]["total"]["value"] for r in result] == [35000000, 35000000]
+        call("guides/review", dict(start, status="DISABLED"), "reviewer")
+        call("guides/run", start, "candidate", 403)
+    print("反馈、业务知识、部门推荐、技能复核、只读 MCP 调用、故障与停用通过")
+    assert not call("tasks", sid="reviewer")
+    sql("UPDATE batches SET complete=FALSE;")
+    pending = call("tasks/run", execute(q), "manager")["node"]
+    assert pending["state"] == "WAITING"
+    assert call("tasks", sid="manager")[0]["state"] == "WAITING"
+    sql("UPDATE batches SET complete=TRUE;")
+    assert call("tasks", sid="manager")[0]["state"] == "AVAILABLE"
+    assert call("tasks/run", execute(q, parent=pending["id"]), "manager")["node"]["state"] == "READY"
+    ask = dict(dataset="sales", version=1, question="上周净销售额按区域拆分")
+    call("dialog/ask", dict(ask, question="用完月度额度"), "candidate")
+    assert call("usage", sid="candidate")["spent"] == 1000000
+    call("dialog/ask", ask, "candidate", 429)
+    assert call("explore", q, "candidate")["total"]["value"] == 35000000
+    request_id = secrets.token_hex(18)
+    reply = call("dialog/ask", ask, "manager", submission=request_id)
+    assert reply["result"]["total"] == total
+    used = call("usage", sid="manager")
+    call("dialog/ask", ask, "manager", 409, submission=request_id)
+    assert used == call("usage", sid="manager") and used["pending"] > 0
+    assert call("explore", q, "manager")["total"] == total
+    overview = call("boards", sid="manager")["boards"][0]["body"]
+    work = call("boards/save", dict(revision=0, board=overview), "manager")
+    project = call(
+        "spaces/change",
+        dict(action="save", name="分区复核", members=[106], reviewers=[105], revision=0),
+        "manager",
+    )
+    share = dict(id=project["id"], board=work["id"])
+    call("spaces/change", dict(share, action="submit", revision=1, version=1), "manager")
+    call("spaces/review", dict(share, revision=2, approve=True, note="通过"), "reviewer")
+    render = dict(id=work["id"], revision=1, filters={})
+    assert call("boards/render", render, "manager")[0]["total"] == total
+    assert call("boards/render", render, "candidate")[0]["total"]["value"] == 35000000
+    template = dict(
+        title="华东线上周报",
+        metric="NET@2",
+        group="region",
+        time="posted_day",
+        cycle="WEEK",
+        threshold=20,
+        filters={"region": "华东", "channel": "线上"},
+    )
+    call("reports/run", dict(template=template, plan=q, batch="stale"), "candidate", 409)
+    subscription = dict(
+        submission=secrets.token_hex(18),
+        revision=0,
+        subscription=dict(template=template, enabled=True, hour=0),
+    )
+    sub = call("reports/subscribe", subscription, "candidate")
+    assert call("reports/subscribe", subscription, "candidate") == sub
+    assert len(call("reports", sid="candidate")["subscriptions"]) == 1
+    assert call("reports/run", dict(template=template), "candidate")["result"]["total"]["value"] == 25000000
+    call("data/access", dict(revision=1, policy=dict(policy, enabled=False)), "manager")
+    call("boards/render", render, "candidate", 403)
+    call("reports/export", dict(input=dict(template=template), format="xlsx"), "candidate", 403)
+    call("tasks", sid="candidate", expected=403)
+    print("任务三入口对账、分支隔离、缺批次恢复、用量、申请审批、跨范围分享与撤权通过")
+
+
 def verify_operations(call):
     call("operations", sid="analyst", expected=403)
     ops = call("operations", sid="manager")
@@ -611,6 +810,8 @@ DATAAGENT_MODEL=fixture-model
 DATAAGENT_ROLLUP={str(rollup).lower()}
 DATAAGENT_THINKING_DISABLED=true
 DATAAGENT_MODELS=fixture-2
+DATAAGENT_CALENDAR_ENDPOINT=http://fixture:8080/calendar
+DATAAGENT_CALENDAR_TENANT=1
 """,
         encoding="utf8",
     )
@@ -769,6 +970,7 @@ DATAAGENT_DIRECT_TARGETS=POSTGRESQL@warehouse:5432/postgres
         verify_boards(call)
         verify_reports(call)
         verify_operations(call)
+        verify_tasks(call, sql, origin)
         verify_metrics(call)
         verify_center(call, slow_test)
         verify_join_models(call, sql)

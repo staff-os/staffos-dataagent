@@ -4,9 +4,13 @@ StaffOS 商业智能子产品 1.3，产品键 `analytics`。支持[智能报告�
 
 **[按分析流程使用](docs/analytics/workflow.md)** · **[离线部署与运行管理](docs/analytics/operations.md)** · **[打开接入指南](docs/analytics/integration.md)** · [实际运行清单](src/main/resources/META-INF/platform-manifest.yaml) · [授权示例](deploy/policy.example.json) · [隔离验收](tests/integration.py) · [1.0 测试报告](docs/analytics/validation-1.0.md)
 
-[实现方案](docs/analytics/README.md) · [数据连接与数据模型计划](docs/analytics/connections-modeling-plan.md) · [十个平台对比](docs/analytics/benchmark.md) · [工程设计](docs/analytics/engineering.md) · [Quick BI 调研](docs/analytics/research.md)
+[实现方案](docs/analytics/README.md) · [分析任务设计](docs/analytics/analysis-task.md) · **[本次实现和验收](docs/analytics/analysis-implementation.md)** · [数据连接与数据模型计划](docs/analytics/connections-modeling-plan.md) · [十个平台对比](docs/analytics/benchmark.md) · [工程设计](docs/analytics/engineering.md) · [Quick BI 调研](docs/analytics/research.md)
 
 ## 先看效果
+
+当前源码在 1.3 基础上增加了按任务组织的工作台。构建后，在「深度分析」输入“上周销售额是多少”，选择扣除退款的净销售额，再下钻华东、点「只看线上」。回到第一步看华北，原来的华东分支仍可打开。用「继续分析」重算最近步骤，在「作品」找已保存的路径和看板。没有合适的数据时，到「待办」提交用途。入口由当前许可和数据范围决定。
+
+以下门户说明对应已有部署。新工作台需要重新构建并同步接入清单。
 
 使用 StaffOS 登录后，点击「DataAgent 智能分析」。门户实例使用标有“验收样本”的独立 PostgreSQL 数据和 Qwen3。请勿在问题中输入敏感信息。首页按权限提供分组贡献、净额拆解、交叉分析和个人分析路径。可把多步分析组合成仪表板，或带条件追问、生成报告和配置周期提醒。以下周报步骤需先点击左侧「销售周报」。
 
@@ -52,7 +56,7 @@ wsl -d Ubuntu-24.04 -- docker compose down
 ## 接口与边界
 
 - 本机演示使用模拟租户 1，入口无认证，不向外开放。保留旧版 `POST /api/analytics/demo/query`，接入模式关闭此接口。
-- 页面先读 `GET /api/analytics/catalog`，再按角色调用 `POST /api/analytics/dashboards/sales/render`、`/api/analytics/queries` 或 `/api/analytics/questions`。所有查询复用后端公式和数据范围。点击周报下方“指标口径与别名”可查看可用指标和版本。
+- 页面先读 `GET /api/analytics/catalog`，再按获准的动作调用 `POST /api/analytics/dashboards/sales/render`、`/api/analytics/queries` 或 `/api/analytics/questions`。所有查询复用后端公式和数据范围。点击周报下方“指标口径与别名”可查看可用指标和版本。
 - 通过 [StaffOS 覆盖文件](deploy/staffos.yaml)启用接入模式。用户、租户和权限来自会话回查及服务端授权。支持 PostgreSQL 分析视图，未接入生产数据。网关需剥离两段前缀。请先在独立环境完成登录、数据权限和清单预演，再接入经批准的数据。
 - 模型只输出候选计划。可先在模拟账本上使用 [模型覆盖文件](deploy/model.yaml) 和 [评测脚本](tests/model_eval.py)。未配置时使用规则，模型可用性和业务准确率需按实际端点确认。
 
@@ -60,6 +64,7 @@ wsl -d Ubuntu-24.04 -- docker compose down
 
 ```sh
 mvn test
+npm --prefix web run build
 python docs/analytics/verify_sales.py
 python tests/smoke.py http://127.0.0.1:21120/
 python tests/model_eval.py --rules

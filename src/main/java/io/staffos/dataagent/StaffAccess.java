@@ -1,3 +1,4 @@
+
 package io.staffos.dataagent;
 
 import java.net.http.HttpRequest;
@@ -26,14 +27,15 @@ import tools.jackson.databind.ObjectMapper;
 
 @Component
 class StaffAccess {
-	private static final Set<String> DEMO_FEATURES = Set.of(
-		"analytics:data:read", "analytics:data:manage", "analytics:data:import", "analytics:data:publish", "analytics:data:preview", "analytics:data:profile", "analytics:study:read", "analytics:study:run", "analytics:study:edit", "analytics:access:manage",
-		"analytics:metric:read", "analytics:metric:edit", "analytics:metric:publish", "analytics:explore:run",
-		"analytics:chat:history", "analytics:chat:plan", "analytics:run:rate",
-		"analytics:board:read", "analytics:board:render", "analytics:board:edit",
-		"analytics:space:read", "analytics:space:manage", "analytics:space:approve", "analytics:work:organize",
-		"analytics:report:read", "analytics:report:run", "analytics:report:export", "analytics:report:subscribe",
-		"analytics:ops:read", "analytics:model:manage", "analytics:run:submit", "analytics:run:read", "analytics:run:cancel");
+	private static final Set<String> DEMO_FEATURES = Set.of("analytics:guide:read", "analytics:guide:submit", "analytics:guide:review", "analytics:guide:run",
+		"analytics:calendar:read", "analytics:calendar:enable", "analytics:calendar:call", "analytics:task:feedback", "analytics:task:read",
+		"analytics:task:run", "analytics:task:cancel", "analytics:request:read", "analytics:request:submit", "analytics:request:review",
+		"analytics:request:reject", "analytics:usage:read", "analytics:data:read", "analytics:data:manage", "analytics:data:import", "analytics:data:publish",
+		"analytics:data:preview", "analytics:data:profile", "analytics:study:read", "analytics:study:run", "analytics:study:edit", "analytics:access:manage",
+		"analytics:metric:read", "analytics:metric:edit", "analytics:metric:publish", "analytics:explore:run", "analytics:chat:history", "analytics:chat:plan",
+		"analytics:run:rate", "analytics:board:read", "analytics:board:render", "analytics:board:edit", "analytics:space:read", "analytics:space:manage",
+		"analytics:space:approve", "analytics:work:organize", "analytics:report:read", "analytics:report:run", "analytics:report:export",
+		"analytics:report:subscribe", "analytics:ops:read", "analytics:model:manage", "analytics:run:submit", "analytics:run:read", "analytics:run:cancel");
 
 	private final Settings config;
 	private final Metadata meta;
@@ -106,6 +108,23 @@ class StaffAccess {
 			request.setAttribute(Actor.class.getName(), demo);
 			return demo;
 		}
+		var verified = resolve(principal(request));
+		request.setAttribute(Actor.class.getName(), verified);
+		return verified;
+	}
+
+	// 尚未取得数据许可时，只允许用已验证的平台身份申请，不能构造查询身份。
+	record Principal(long tenant, long uid, Long org, Set<String> codes) {
+		void require(String code) {
+			if (!codes.contains("analytics:" + code)) throw SalesScope.denied();
+		}
+	}
+
+	Principal principal(HttpServletRequest request) {
+		if (config.demo()) {
+			var a = actor(request);
+			return new Principal(a.tenant(), a.uid(), a.org(), a.codes());
+		}
 		if ("POST".equals(request.getMethod())
 			&& (!config.origin().toString().equals(request.getHeader("Origin")) || !"1".equals(request.getHeader("X-Analytics-Request"))))
 			throw SalesScope.denied();
@@ -116,21 +135,20 @@ class StaffAccess {
 		String session = sessions.get(0).getValue();
 		if (!session.equals(request.getHeader("X-Platform-Session-Id"))) throw unauthorized();
 
-		var verified = resolve(session, request.getHeader("X-Platform-Tenant-Id"), request.getHeader("X-Platform-User-Id"));
-		request.setAttribute(Actor.class.getName(), verified);
-		return verified;
+		return identify(session, request.getHeader("X-Platform-Tenant-Id"), request.getHeader("X-Platform-User-Id"));
 	}
 
 	// 任务队列只在内存持有短期证明，不保留 Servlet 请求对象。
 	Runnable recheck(HttpServletRequest request, Actor actor) {
-		if (config.demo()) return () -> {};
+		if (config.demo()) return () -> {
+		};
 		String sid = request.getHeader("X-Platform-Session-Id");
 		return () -> {
-			if (!actor.equals(resolve(sid, Long.toString(actor.tenant()), Long.toString(actor.uid())))) throw SalesScope.denied();
+			if (!actor.equals(resolve(identify(sid, Long.toString(actor.tenant()), Long.toString(actor.uid()))))) throw SalesScope.denied();
 		};
 	}
 
-	private Actor resolve(String session, String tenantHeader, String userHeader) {
+	private Principal identify(String session, String tenantHeader, String userHeader) {
 		// 单独构建回查请求，不能把原请求的其他 Cookie、身份头或令牌转交上游。
 		JsonNode result = remote.send(HttpRequest.newBuilder(config.gateway().resolve("/auth/me")).timeout(Duration.ofSeconds(4))
 			.header("Cookie", "STAFFOS_SID=" + session).GET().build(), true);
@@ -147,16 +165,24 @@ class StaffAccess {
 		Set<String> codes = new HashSet<>();
 		for (JsonNode item : context.path("permissions"))
 			codes.add(item.asString(""));
-		boolean query = codes.contains("analytics:query:run");
 		if (!product || !context.path("products").isArray() || !context.path("permissions").isArray()
-			|| !codes.containsAll(Set.of("analytics:entry", "analytics:catalog:read")) || !query && !codes.contains("analytics:dashboard:render")) {
+			|| !codes.containsAll(Set.of("analytics:entry", "analytics:catalog:read"))) {
 			throw SalesScope.denied();
 		}
+		Long org = user.path("primaryOrgId").isIntegralNumber() ? user.path("primaryOrgId").asLong() : null;
+		return new Principal(tenant, uid, org, Set.copyOf(codes));
+	}
+
+	private Actor resolve(Principal p) {
+		long tenant = p.tenant(), uid = p.uid();
+		Long org = p.org();
+		var codes = p.codes();
+		boolean query = codes.contains("analytics:query:run");
+		if (!query && !codes.contains("analytics:dashboard:render")) throw SalesScope.denied();
 		try {
 			var matches = Arrays.stream(mapper.readValue(config.policy().toFile(), Grant[].class)).filter(g -> g.tenantId() == tenant && g.userId() == uid)
 				.toList();
 			if (matches.size() > 1) throw SalesScope.denied();
-			Long org = user.path("primaryOrgId").isIntegralNumber() ? user.path("primaryOrgId").asLong() : null;
 			boolean render = codes.contains("analytics:dashboard:render");
 			boolean ask = query && codes.contains("analytics:chat:ask");
 			if (!matches.isEmpty()) {
@@ -176,8 +202,8 @@ class StaffAccess {
 	}
 
 	boolean bootstrap(long tenant, long user) {
-		return !config.demo() && Arrays.stream(mapper.readValue(config.policy().toFile(), Grant[].class))
-			.anyMatch(g -> g.tenantId() == tenant && g.userId() == user);
+		return !config.demo()
+			&& Arrays.stream(mapper.readValue(config.policy().toFile(), Grant[].class)).anyMatch(g -> g.tenantId() == tenant && g.userId() == user);
 	}
 
 	<T> T checked(HttpServletRequest request, java.util.function.Function<Actor, T> action) {

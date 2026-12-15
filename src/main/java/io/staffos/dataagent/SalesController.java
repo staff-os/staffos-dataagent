@@ -1,3 +1,4 @@
+
 package io.staffos.dataagent;
 
 import java.util.List;
@@ -40,9 +41,9 @@ class SalesController {
 	}
 
 	record Catalog(String topic, String source, String planner, List<Definition> metrics, List<Dimension> dimensions, List<String> regions,
-		List<String> channels, boolean canQuery, boolean canAsk,
-		boolean studies, boolean boardEdit, boolean operations, boolean jobs, boolean reports, boolean spaces, boolean boards, boolean dialog,
-		boolean metricsCenter, boolean dataCenter, boolean manageData, boolean manageAccess, Snapshot snapshot) {
+		List<String> channels, boolean canQuery, boolean canAsk, boolean studies, boolean boardEdit, boolean operations, boolean jobs, boolean reports,
+		boolean spaces, boolean boards, boolean dialog, boolean metricsCenter, boolean dataCenter, boolean manageData, boolean manageAccess, Snapshot snapshot,
+		boolean organization, List<String> actions) {
 	}
 
 	record Query(SalesPlan plan, Snapshot snapshot) {
@@ -67,15 +68,16 @@ class SalesController {
 		var batch = "true".equals(request.getParameter("workspace")) ? null : sales.snapshot(scope);
 		if (!actor.equals(access.actor(request))) throw SalesScope.denied();
 		boolean explore = scope.canQuery() && actor.has("metric:read") && actor.has("explore:run");
-		boolean boards = explore && actor.has("board:read") && actor.has("board:render");
-		boolean dialog = explore && scope.canAsk() && actor.has("chat:history") && actor.has("chat:plan");
+		boolean boards = explore && actor.has("data:read") && actor.has("board:read") && actor.has("board:render");
+		boolean dialog = explore && actor.has("data:read") && scope.canAsk() && actor.has("chat:history") && actor.has("chat:plan");
 		return new Catalog("sales@3", config.demo() ? "demo" : "postgresql", config.endpoint() == null ? "rules" : "llm",
 			scope.metrics().stream().map(m -> m.definition).toList(), scope.dimensions(), scope.visibleRegions(), scope.visibleChannels(), scope.canQuery(),
-			scope.canAsk(), explore && actor.has("data:read") && actor.has("study:read") && actor.has("study:run"),
-			boards && actor.has("board:edit"), actor.steward() && actor.has("ops:read"), explore && actor.has("run:submit") && actor.has("run:read"),
-			explore && actor.has("report:read") && actor.has("report:run"), boards && actor.has("space:read"), boards, dialog,
-			actor.has("metric:read"), actor.has("data:read"),
-			actor.steward() && actor.has("data:manage"), actor.steward() && actor.has("access:manage"), batch);
+			scope.canAsk(), explore && actor.has("data:read") && actor.has("study:read") && actor.has("study:run"), boards && actor.has("board:edit"),
+			actor.steward() && actor.has("ops:read"), explore && actor.has("run:submit") && actor.has("run:read"),
+			explore && actor.has("data:read") && actor.has("report:read") && actor.has("report:run"), boards && actor.has("space:read"), boards, dialog,
+			actor.has("metric:read") && actor.has("data:read"), actor.has("data:read"), actor.steward() && actor.has("data:manage"),
+			actor.steward() && actor.has("data:read") && actor.has("access:manage"), batch, actor.org() != null,
+			actor.codes().stream().filter(c -> c.startsWith("analytics:")).map(c -> c.substring(10)).sorted().toList());
 	}
 
 	@PostMapping("/queries")

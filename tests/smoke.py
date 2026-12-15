@@ -40,6 +40,80 @@ def verify(url):
         def study_click(name):
             page.get_by_role("button", name=name, exact=True).first.click()
 
+        def ask_inline(text):
+            page.get_by_label("分析问题", exact=True).fill(text)
+            study_click("提问")
+
+        study_click("置顶数据连接")
+        expect(page.locator(".side button").first).to_have_text("数据连接")
+        study_click("取消置顶数据连接")
+        study_click("@ 选数据")
+        page.locator(".choices button").filter(has_text="净销售额").first.click()
+        expect(page.locator(".score strong")).to_contain_text("80 万元")
+        ask_inline("上周销售额是多少")
+        expect(page.locator(".choices")).to_contain_text("需要扣除退款吗")
+        study_click("待办")
+        page.locator(".entry").filter(has_text="待澄清").first.click()
+        page.locator(".choices button").filter(has_text="净销售额").click()
+        expect(page.locator(".score strong")).to_contain_text("80 万元")
+        study_click("下钻 华东")
+        expect(page.locator(".score strong")).to_contain_text("35 万元")
+        study_click("只看线上")
+        expect(page.locator(".score strong")).to_contain_text("25 万元")
+        study_click("是否与促销有关？")
+        expect(page.locator(".prompts")).to_contain_text("活动日期")
+        ask_inline("每周提醒我")
+        preview = page.get_by_role("dialog", name="核对订阅")
+        expect(preview).to_contain_text("华东")
+        expect(preview).to_contain_text("线上")
+        study_click("取消")
+        expect(page.locator(".subs")).to_have_count(0)
+        study_click("订阅报告")
+        study_click("确认订阅")
+        expect(page.locator(".subs")).to_contain_text("暂停订阅")
+        study_click("暂停订阅")
+        expect(page.locator(".subs")).to_contain_text("恢复订阅")
+        page.once("dialog", lambda dialog: dialog.accept())
+        study_click("取消订阅")
+        expect(page.locator(".subs")).to_have_count(0)
+        study_click("继续分析")
+        page.locator(".entry").filter(has_text="线上").first.click()
+        expect(page.locator(".score strong")).to_contain_text("25 万元")
+        page.locator(".trace button").first.click()
+        expect(page.locator(".score strong")).to_contain_text("80 万元")
+        # 先挂起旧问句，切到新分支后才允许返回。
+        held = []
+        page.route("**/api/analytics/dialog/ask", lambda route: held.append(route), times=1)
+        with page.expect_request("**/api/analytics/dialog/ask"):
+            ask_inline("只看线上")
+        study_click("下钻 华北")
+        expect(page.locator(".score strong")).to_contain_text("45 万元")
+        held[0].continue_()
+        expect(page.get_by_role("button", name="提问", exact=True)).to_be_visible()
+        expect(page.locator(".score strong")).to_contain_text("45 万元")
+        page.locator(".trace button").filter(has_text="线上").first.click()
+        expect(page.locator(".score strong")).to_contain_text("25 万元")
+        page.screenshot(path="target/task-branch.png")
+        page.get_by_label("步骤反馈").select_option("正确")
+        expect(page.locator(".studio")).to_contain_text("已记录本次分析的反馈")
+        study_click("数据")
+        study_click("提交指引")
+        page.get_by_label("适用指标").select_option("NET@2")
+        page.locator(".guides input[type=file]").set_input_files(
+            {"name": "财务口径.md", "mimeType": "text/markdown", "buffer": "净销售额扣除退款".encode()}
+        )
+        page.get_by_label("候选说明").select_option(index=0)
+        study_click("提交指引复核")
+        expect(page.locator(".guides article")).to_contain_text("待复核")
+        page.locator(".entry").filter(has_text="净销售额").first.click()
+        expect(page.locator(".score strong")).to_contain_text("80 万元")
+        study_click("交叉查看 渠道")
+        expect(page.get_by_role("button", name="带条件追问", exact=True)).to_be_disabled()
+        ask_inline("只看线上")
+        expect(page.locator(".prompts")).to_contain_text("已保留全部条件")
+        study_click("作品")
+        expect(page.locator(".hub")).to_contain_text("仪表板")
+        study_click("深度分析")
         study_click("下钻 华东")
         expect(page.locator(".score strong")).to_contain_text("35 万元")
         study_click("计算依据")
@@ -69,6 +143,10 @@ def verify(url):
         study_click("带条件追问")
         study_click("只看线上")
         expect(page.locator(".answer h2")).to_contain_text("25,000,000", timeout=15000)
+        study_click("进入深度分析")
+        expect(page.locator(".score strong")).to_contain_text("25 万元")
+        study_click("返回上一步")
+        expect(page.locator(".score strong")).to_contain_text("35 万元")
         study_click("销售周报")
         expect(page.locator(".stat").first).to_contain_text("80 万元")
         expect(page.locator(".chart svg")).to_be_visible()
@@ -224,6 +302,7 @@ def verify(url):
                 assert part in z.namelist()
         page.pdf(path="target/report.pdf", format="A4")
         click("订阅报告")
+        click("确认订阅")
         click("暂停订阅")
         expect(frame.get_by_role("button", name="恢复订阅").first).to_be_visible()
         click("销售周报")
@@ -237,6 +316,10 @@ def verify(url):
         page.set_viewport_size({"width": 390, "height": 840})
         for section in [
             "深度分析",
+            "继续分析",
+            "作品",
+            "数据",
+            "待办",
             "智能问数",
             "仪表板",
             "项目空间",
@@ -259,6 +342,13 @@ def verify(url):
             expect(page.locator('main[aria-busy="true"]')).to_have_count(0)
             page.evaluate("new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true))))")
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), section
+            if section == "深度分析":
+                expect(page.locator(".score strong")).to_be_in_viewport()
+                page.screenshot(path="target/mobile-analysis.png",animations="disabled")
+                page.get_by_role("button",name=re.compile("调整条件")).click()
+                expect(page.locator(".querybar")).to_be_visible()
+                click("分析操作")
+                expect(page.get_by_role("button",name="组合成仪表板")).to_be_visible()
             if section in ("仪表板", "销售周报"):
                 name = "mobile-board" if section == "仪表板" else "mobile"
                 page.screenshot(path="target/" + name + ".png", full_page=True, animations="disabled")

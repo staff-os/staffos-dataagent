@@ -14,6 +14,8 @@ interface Snapshot {
   endExclusive: string
 }
 export interface Catalog {
+  organization: boolean
+  actions: string[]
   topic: string
   source: 'demo' | 'postgresql'
   planner: 'rules' | 'llm'
@@ -38,7 +40,12 @@ export interface Catalog {
   snapshot: Snapshot | null
 }
 export type Amount = Partial<Record<Metric, number>>
-export interface Row { label: string; previous: Amount; current: Amount; delta: number }
+export interface Row {
+  label: string
+  previous: Amount
+  current: Amount
+  delta: number
+}
 export interface Analysis {
   plan: Plan
   snapshot: Snapshot
@@ -55,7 +62,7 @@ export function money(n: number) {
 }
 export function rate(n: number, base: number) {
   if (base <= 0) return '—'
-  return (n > base ? '+' : '') + ((n - base) * 100 / base).toFixed(2) + '%'
+  return (n > base ? '+' : '') + (((n - base) * 100) / base).toFixed(2) + '%'
 }
 export function change(delta: number) {
   if (!delta) return '持平'
@@ -73,20 +80,35 @@ const messages: Record<number, string> = {
   403: '当前账号无权访问此数据或操作。',
   409: '完整数据尚未就绪，或批次已变化。请重新加载周报。',
   422: '关联视图的匹配字段有重复值，请检查数据模型。',
-  429: '队列繁忙或个人任务已达上限，请稍后再试。',
+  429: '模型额度不足或队列繁忙。可改用指标和筛选，或查看本月用量。',
   502: '模型暂时不可用，仍可手动筛选和切换指标。',
   503: '身份或数据服务暂时不可用，请稍后重试。',
 }
 export class ApiError extends Error {
-  constructor(public status: number) { super(messages[status] ?? '查询失败，请稍后重试。') }
+  constructor(public status: number) {
+    super(messages[status] ?? '查询失败，请稍后重试。')
+  }
+}
+export function submissionId() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(18)), (b) => b.toString(16).padStart(2, '0')).join(
+    '',
+  )
 }
 export async function api<T>(path: string, body?: object): Promise<T> {
   const upload = body instanceof FormData
   const response = await fetch('/api/analytics/' + path, {
     method: body ? 'POST' : 'GET',
-    headers: upload ? { 'X-Analytics-Request': '1' } : { 'Content-Type': 'application/json', 'X-Analytics-Request': '1' },
+    headers: upload
+      ? { 'X-Analytics-Request': '1' }
+      : {
+          'Content-Type': 'application/json',
+          'X-Analytics-Request': '1',
+          ...(path === 'questions' || path === 'dialog/ask' ? { 'Idempotency-Key': submissionId() } : {}),
+        },
     body: upload ? body : JSON.stringify(body),
-    cache: 'no-store', redirect: 'error', credentials: 'same-origin',
+    cache: 'no-store',
+    redirect: 'error',
+    credentials: 'same-origin',
     signal: AbortSignal.timeout(50000),
   })
   if (response.status === 401) {
@@ -99,6 +121,7 @@ export async function api<T>(path: string, body?: object): Promise<T> {
 export const catalog = (workspace = false) => api<Catalog>(workspace ? 'catalog?workspace=true' : 'catalog')
 export function query(info: Catalog, plan: Plan, question?: string): Promise<Analysis> {
   const { snapshot } = info
-  if (!info.canQuery) return api('dashboards/sales/render', { region: plan.region, channel: plan.channel, snapshot })
+  if (!info.canQuery)
+    return api('dashboards/sales/render', { region: plan.region, channel: plan.channel, snapshot })
   return api(question ? 'questions' : 'queries', { plan, question, snapshot })
 }

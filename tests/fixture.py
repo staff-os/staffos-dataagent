@@ -5,7 +5,7 @@ import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
-USERS = {"unassigned": 102, "manager": 103, "member": 104, "reviewer": 105}
+USERS = {"candidate": 106, "unassigned": 102, "manager": 103, "member": 104, "reviewer": 105}
 
 
 USERS.update({"load" + str(i): 201 + i for i in range(20)})
@@ -32,7 +32,7 @@ class Fixture(BaseHTTPRequestHandler):
         perms = ["entry", "catalog:read", "dashboard:render"]
         if sid != "viewer":
             perms += ["query:run", "chat:ask"]
-        if sid in ("manager", "member", "reviewer") or sid.startswith("load"):
+        if sid in ("candidate", "manager", "member", "reviewer", "nodata") or sid.startswith("load"):
             perms += [
                 "data:read",
                 "data:preview",
@@ -63,7 +63,11 @@ class Fixture(BaseHTTPRequestHandler):
                 "run:read",
                 "run:cancel",
                 "study:read", "study:run", "study:edit",
+                "guide:read", "guide:submit", "guide:review", "guide:run", "calendar:read", "calendar:enable", "calendar:call", "task:feedback",
+                "task:read", "task:run", "task:cancel", "request:read", "request:submit", "request:review", "request:reject", "usage:read",
             ]
+        if sid == "nodata":
+            perms.remove("data:read")
         if sid == "manager":
             perms.append("data:import")
         if sid == "missing":
@@ -108,7 +112,10 @@ class Fixture(BaseHTTPRequestHandler):
                 plan["region"] = "华南"
             elif question == "多余":
                 plan["sql"] = "invalid"
-            return self.reply({"choices": [{"message": {"content": json.dumps(plan)}}]})
+            reply = {"choices": [{"message": {"content": json.dumps(plan)}}]}
+            if question == "用完月度额度":
+                reply["usage"] = {"total_tokens": 1000000}
+            return self.reply(reply)
         assert all(word not in prompt for word in ("tenantId", "userId", "华北", "PAID", "REFUND", "35000000"))
         context = json.loads(prompt)
         question = context["question"]
@@ -129,6 +136,26 @@ class Fixture(BaseHTTPRequestHandler):
         body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
         cookie = self.headers.get("Cookie", "")
         sid = next((c.strip()[12:] for c in cookie.split(";") if c.strip().startswith("STAFFOS_SID=")), "")
+        if self.path == "/calendar":
+            assert not cookie and not self.headers.get("X-Platform-User-Id")
+            message=json.loads(body)
+            method=message["method"]
+            if method=="initialize":
+                result={"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"fixture","version":"1"}}
+            else:
+                assert self.headers["MCP-Protocol-Version"]=="2025-06-18"
+                if method=="notifications/initialized":
+                    return self.send_body(202,b"")
+                if method=="tools/list":
+                    result={"tools":[{"name":"activity_calendar","annotations":{"readOnlyHint":True}}]}
+                else:
+                    assert method=="tools/call" and message["params"]["name"]=="activity_calendar"
+                    args=message["params"]["arguments"]
+                    assert set(args)=={"start","endExclusive"}
+                    if args["start"].startswith("2000-"):
+                        return self.send_error(503)
+                    result={"structuredContent":{"source":"活动登记表","description":"本期有渠道活动，仍需核实覆盖范围。"}}
+            return self.reply({"jsonrpc":"2.0","id":message["id"],"result":result})
         if self.path == "/auth/me":
             return self.session(sid)
         if self.path == "/v1/chat/completions":
@@ -141,7 +168,7 @@ class Fixture(BaseHTTPRequestHandler):
         headers = {
             k: v
             for k, v in self.headers.items()
-            if k.lower() in ("content-type", "cookie", "origin", "x-analytics-request")
+            if k.lower() in ("content-type", "cookie", "origin", "x-analytics-request", "idempotency-key")
         }
         headers.update(
             {

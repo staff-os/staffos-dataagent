@@ -67,7 +67,7 @@ const directory = ref<Directory>()
 const busy = ref(false)
 const error = ref('')
 const notice = ref('')
-const emit = defineEmits<{ study: [plan: Query] }>()
+const emit = defineEmits<{ study: [plan: Query,batch?:string|null] }>()
 const inspected = ref<Release>()
 const kind = ref('')
 const filter = ref('')
@@ -321,7 +321,7 @@ perform(load)
         任务{{ jobStates[job.state] ?? job.state }} · {{ job.elapsedMs }} ms
         <button v-if="job.cancellable" @click="cancel">取消任务</button>
       </p>
-      <button v-if="result && studies" class="primary" @click="emit('study', result.query)">进入深度分析</button>
+      <button v-if="result && studies" class="primary" @click="emit('study', result.query,result.batch)">进入深度分析</button>
       <MetricResult v-if="result" :result="result" />
     </template>
     <template v-else-if="library">

@@ -1,3 +1,4 @@
+
 package io.staffos.dataagent;
 
 import java.math.BigDecimal;
@@ -72,6 +73,7 @@ class Explorer {
 	Checked validate(Actor actor, Query q) {
 		actor.require("explore:run");
 		if (!actor.scope().canQuery()) throw SalesScope.denied();
+		if (q == null || q.metric() == null) throw SalesPlan.invalid();
 		var metric = semantics.active(actor, q.metric());
 		var spec = metric.spec();
 		var definition = datasets.published(actor, spec.dataset(), spec.version());
@@ -79,22 +81,58 @@ class Explorer {
 		var fields = definition.fields().stream().map(Warehouse.Field::key).collect(Collectors.toSet());
 		if (tree.values().stream().map(Release::spec)
 			.anyMatch(s -> s.field() != null && !fields.contains(s.field()) || s.filter() != null && !fields.contains(s.filter()))) throw SalesScope.denied();
-		var dimensions = definition.fields().stream().filter(f -> f.role() == Role.DIMENSION || f.role() == Role.TIME)
-			.map(Warehouse.Field::key).toList();
-		if (q.groups() == null || q.groups().size() > 2 || q.groups().stream().distinct().count() != q.groups().size()
-			|| q.filters() == null || q.filters().size() > 8 || !dimensions.containsAll(q.groups()) || !dimensions.containsAll(q.filters().keySet())
+		return validateConditions(actor, q, new Checked(metric, definition, tree, null));
+	}
+
+	// 仅在同一请求内复用已经校验过的指标定义，每条历史记录仍单独检查筛选值与字段。
+	java.util.function.Predicate<Query> visibleQueries(Actor actor) {
+		Map<String, Checked> checked = new HashMap<>();
+		return q -> {
+			try {
+				var previous = checked.get(q.metric());
+				if (previous == null)
+					checked.put(q.metric(), validate(actor, q));
+				else
+					validateConditions(actor, q, previous);
+				return true;
+			} catch (org.springframework.web.server.ResponseStatusException ex) {
+				if (!ex.getStatusCode().is4xxClientError()) throw ex;
+				return false;
+			}
+		};
+	}
+
+	private Checked validateConditions(Actor actor, Query q, Checked checked) {
+		var definition = checked.definition();
+		var dimensions = definition.fields().stream().filter(f -> f.role() == Role.DIMENSION || f.role() == Role.TIME).map(Warehouse.Field::key).toList();
+		if (q.groups() == null || q.groups().size() > 2 || q.groups().stream().distinct().count() != q.groups().size() || q.filters() == null
+			|| q.filters().size() > 8 || !dimensions.containsAll(q.groups()) || !dimensions.containsAll(q.filters().keySet())
 			|| q.filters().values().stream().anyMatch(v -> !Datasets.label(v))) throw SalesPlan.invalid();
 		var scope = actor.scope();
 		if (q.filters().containsKey("region") && !scope.regions().contains(q.filters().get("region"))
 			|| q.filters().containsKey("channel") && !scope.channels().contains(q.filters().get("channel"))) throw SalesScope.denied();
 		if (q.time() != null || q.start() != null || q.end() != null) {
-			if (q.start() == null || q.end() == null || q.start().getYear() < 1901 || q.end().getYear() > 2200
-				|| !q.start().isBefore(q.end()) || q.end().isAfter(q.start().plusDays(366))
-				|| definition.fields().stream().noneMatch(f -> f.role() == Role.TIME && f.key().equals(q.time()))) throw SalesPlan.invalid();
+			if (q.start() == null || q.end() == null || q.start().getYear() < 1901 || q.end().getYear() > 2200 || !q.start().isBefore(q.end())
+				|| q.end().isAfter(q.start().plusDays(366)) || definition.fields().stream().noneMatch(f -> f.role() == Role.TIME && f.key().equals(q.time())))
+				throw SalesPlan.invalid();
 		}
 		var prior = previous(q);
 		if (prior != null && !prior.start().isBefore(prior.end())) throw SalesPlan.invalid();
-		return new Checked(metric, definition, tree, prior);
+		return new Checked(checked.metric(), definition, checked.tree(), prior);
+	}
+
+	// 仅核对账本批次覆盖范围，待办列表不触发业务查询。
+	java.util.function.Predicate<Query> readyForRetry(Actor actor) {
+		try {
+			var snapshot = sales.snapshot(actor.scope());
+			return q -> {
+				var period = previous(q);
+				return q.time() == null || ("posted_day".equals(q.time()) && !q.start().isBefore(snapshot.previousStart())
+					&& !q.end().isAfter(snapshot.endExclusive()) && (period == null || !period.start().isBefore(snapshot.previousStart())));
+			};
+		} catch (org.springframework.web.server.ResponseStatusException | org.springframework.dao.DataAccessException e) {
+			return q -> false;
+		}
 	}
 
 	Result run(Actor actor, Query q) {
@@ -134,7 +172,8 @@ class Explorer {
 		return cached;
 	}
 
-	private static List<Bucket> execute(Table table, Query q, Interval prior, Map<String, Release> tree, String where, Map<String, Object> args, boolean summarized) {
+	private static List<Bucket> execute(Table table, Query q, Interval prior, Map<String, Release> tree, String where, Map<String, Object> args,
+		boolean summarized) {
 		boolean hive = table.engine() == Warehouse.Engine.HIVE;
 		boolean clickhouse = table.engine() == Warehouse.Engine.CLICKHOUSE;
 		var formulas = new ArrayList<String>();
@@ -194,7 +233,8 @@ class Explorer {
 		List<Bucket> rows = QueryControl.fetch(table.jdbc(), sql, args, (rs, index) -> {
 			boolean total = rs.getInt(2) == 1;
 			var labels = new ArrayList<String>();
-			if (!total) for (int i = 0; i < q.groups().size(); i++) labels.add(rs.getString(3 + i));
+			if (!total) for (int i = 0; i < q.groups().size(); i++)
+				labels.add(rs.getString(3 + i));
 			var values = new HashMap<String, BigDecimal>();
 			int pos = 3 + q.groups().size();
 			BigDecimal value = null;

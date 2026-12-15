@@ -1,3 +1,4 @@
+
 package io.staffos.dataagent;
 
 import java.net.http.HttpRequest;
@@ -31,9 +32,12 @@ class QuestionPlanner {
 	private final boolean disableThinking;
 	private final Models models;
 	private final OpsLog audit;
+	private final ModelBudget budget;
 
-	QuestionPlanner(Models models, OpsLog audit, RemoteJson remote, ObjectMapper mapper, Settings config, @Value("${dataagent.thinking.disabled:false}") boolean disableThinking) {
+	QuestionPlanner(Models models, ModelBudget budget, OpsLog audit, RemoteJson remote, ObjectMapper mapper, Settings config,
+		@Value("${dataagent.thinking.disabled:false}") boolean disableThinking) {
 		this.models = models;
+		this.budget = budget;
 		this.audit = audit;
 		this.remote = remote;
 		this.mapper = mapper;
@@ -62,6 +66,8 @@ class QuestionPlanner {
 		var request = HttpRequest.newBuilder(config.endpoint()).timeout(Duration.ofSeconds(12)).header("Content-Type", "application/json")
 			.POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body)));
 		if (config.key() != null && !config.key().isBlank()) request.header("Authorization", "Bearer " + config.key());
+		// 根据实际请求字节数及最大输出量预留预算，供应商未返回消耗时保留待核对项。
+		var requestId = budget.reserve(scope, mapper.writeValueAsBytes(body).length + 256L);
 		long start = System.nanoTime();
 		String operation = selected.name() + "/" + selected.prompt();
 		tools.jackson.databind.JsonNode response;
@@ -71,8 +77,8 @@ class QuestionPlanner {
 			audit.append(scope.tenantId(), scope.userId(), "MODEL", operation, "FAILED", start, 0);
 			throw e;
 		}
-		audit.append(scope.tenantId(), scope.userId(), "MODEL", operation, "OK", start,
-			Math.max(0, response.path("usage").path("total_tokens").asLong(0)));
+		budget.settle(scope, requestId, response.path("usage").path("total_tokens").asLong(0));
+		audit.append(scope.tenantId(), scope.userId(), "MODEL", operation, "OK", start, Math.max(0, response.path("usage").path("total_tokens").asLong(0)));
 		var choice = response.path("choices").path(0);
 		var message = choice.path("message").path("content");
 		if ("length".equals(choice.path("finish_reason").asString("")) || !message.isString() || message.asString().isBlank()) {

@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import type { Catalog } from '../sales'
+import { api, type Catalog } from '../sales'
 import { key, shift, type Result, type Query } from '../metrics'
 import { label, amount, signed, period, useStudy, type Chart } from './study'
+import QuestionBox from './QuestionBox.vue'
 import QueryBar from './QueryBar.vue'
 import PublishBoard from './PublishBoard.vue'
 import Drivers from './Drivers.vue'
@@ -10,10 +11,31 @@ import MetricResult from '../MetricResult.vue'
 import MetricLineage from '../catalog/MetricLineage.vue'
 import Visual from '../Visual.vue'
 
-const props = defineProps<{ info: Catalog; initial?: Query }>()
-const emit = defineEmits<{ ask: [result: Result]; board: [id: string]; report: [plan: Query] }>()
+const props = defineProps<{
+  info: Catalog
+  expectedBatch?: string | null
+  initial?: Query
+  resume?: string
+  saved?: string
+  metricKey?: string
+}>()
+const emit = defineEmits<{
+  ask: [result: Result, parent?: string]
+  board: [id: string]
+  report: [plan: Query, cycle?: string, batch?: string | null, parent?: string]
+  go: [page: 'todo' | 'sources' | 'metrics']
+}>()
 const publishing = ref(false)
+const showActions = ref(false)
+const showConditions = ref(false)
 const {
+  attempt,
+  running,
+  readAt,
+  pending,
+  reopen,
+  stop,
+  problem,
   library,
   shelf,
   book,
@@ -32,7 +54,6 @@ const {
   fields,
   field,
   dataset,
-  defaultQuery,
   run,
   jump,
   switchChart,
@@ -40,7 +61,7 @@ const {
   persist,
   start,
   init,
-} = useStudy(props.initial)
+} = useStudy(props.info, props.initial, props.resume, props.saved, props.metricKey, props.expectedBatch)
 const mode = ref<'chart' | 'evidence' | 'records'>('chart')
 const drill = ref('')
 const find = ref('')
@@ -63,6 +84,20 @@ const canContinue = computed(() => {
     (!q.time || fields.value.find((f) => f.role === 'TIME')?.key === q.time)
   )
 })
+function switchMetric(m: import('../metrics').Release) {
+  const source = result.value?.metric.spec
+  if (source && source.dataset === m.spec.dataset && source.version === m.spec.version && result.value)
+    return run({ ...result.value.query, metric: key(m) })
+  if (confirm('新来源不能沿用原分组、日期和筛选。是否另开分析？')) start(m)
+}
+function rate(category: string) {
+  const id = steps.value[cursor.value]?.runId
+  if (!id || !category) return
+  attempt(async () => {
+    await api('tasks/feedback', { id, category })
+    notice.value = '已记录本次分析的反馈。'
+  })
+}
 function describeChange(value: number) {
   return value === 0 ? '持平' : (value > 0 ? '增加' : '减少') + amount(Math.abs(value), unit.value)
 }
@@ -93,24 +128,38 @@ function dig(labels: (string | null)[]) {
   <main class="center wrap studio" :aria-busy="busy">
     <div class="head">
       <div>
-        <h1>深度分析 <small v-if="result?.batch?.startsWith('acceptance-')" class="sample">验收样本</small></h1>
+        <h1>
+          深度分析 <small v-if="result?.batch?.startsWith('acceptance-')" class="sample">验收样本</small>
+        </h1>
         <p>
           {{ result?.dataset ?? '个人分析' }} · {{ result?.batch ?? '按当前权限读取'
           }}<template v-if="book">　/　{{ book.body.title }} v{{ book.revision }}</template>
         </p>
       </div>
-      <div class="controls">
+      <button
+        class="mobile-toggle"
+        aria-controls="analysis-actions"
+        :aria-expanded="showActions"
+        @click="showActions = !showActions"
+      >
+        {{ showActions ? '收起操作' : '分析操作' }}
+      </button>
+      <div class="controls" id="analysis-actions" :class="{ compact: !showActions }">
         <button v-if="info.boardEdit && result" :disabled="busy" class="primary" @click="publishing = true">
           组合成仪表板
         </button>
-        <button v-if="info.reports && result" :disabled="busy" @click="emit('report', result.query)">
+        <button
+          v-if="info.reports && result"
+          :disabled="busy"
+          @click="emit('report', result.query, '', result.batch, steps[cursor]?.runId)"
+        >
           生成分析报告
         </button>
         <button
           v-if="info.dialog && result"
           :disabled="!canContinue || busy"
           :title="canContinue ? '带入指标、日期和当前筛选' : '问数仅支持一个分组及区域、渠道筛选'"
-          @click="emit('ask', result)"
+          @click="emit('ask', result, steps[cursor]?.runId)"
         >
           带条件追问
         </button>
@@ -119,6 +168,37 @@ function dig(labels: (string | null)[]) {
         </button>
         <button v-if="result" @click="start(result.metric)" :disabled="busy">新建分析</button>
       </div>
+    </div>
+    <QuestionBox
+      v-if="info.dialog && (result || pending?.state === 'CLARIFY')"
+      :info="info"
+      :result="result"
+      :pending="pending"
+      :metrics="metrics"
+      :end="library?.end"
+      :can-continue="canContinue"
+      :busy="busy"
+      @run="(q, c, b) => run(q, chart, c, b)"
+      @reset="start"
+      @subscribe="(q, c) => emit('report', q, c, result?.batch, steps[cursor]?.runId)"
+      @denied="problem"
+    />
+    <div v-if="running && info.actions.includes('task:cancel')" class="trace">
+      <span>正在核对数据…</span><button @click="stop">停止本次分析</button>
+    </div>
+    <div v-if="pending && pending.state !== 'CLARIFY'" class="trace">
+      <span
+        >{{ period(pending.query) }} · {{ pending.query.metric }} ·
+        {{ pending.batch || '等待可用批次' }}</span
+      >
+      <button :disabled="busy" @click="reopen(pending)">
+        {{ pending.state === 'CHANGED' ? '按新批次重算' : '重试本次分析' }}
+      </button>
+    </div>
+    <div v-if="!result && !busy" class="controls">
+      <button v-if="info.actions.includes('request:read')" @click="emit('go', 'todo')">申请数据</button>
+      <button v-if="info.manageData" @click="emit('go', 'sources')">接入数据</button>
+      <button v-if="info.metricsCenter" @click="emit('go', 'metrics')">查看指标</button>
     </div>
     <p v-if="warning" role="alert">{{ warning }} <button v-if="!result" @click="init">重新加载</button></p>
     <p v-if="notice" role="status">{{ notice }}</p>
@@ -130,7 +210,8 @@ function dig(labels: (string | null)[]) {
       </div>
       <p>打开时重新取数，不保存结果明细。权限或指标版本失效后将隐藏相关路径。</p>
       <button v-for="a in records" :key="a.id" @click="jump(a.body.steps.length - 1, a)" :disabled="busy">
-        {{ a.body.title }} · {{ a.body.steps.length }} 步 · {{ new Date(a.body.changed).toLocaleString('zh-CN') }}
+        {{ a.body.title }} · {{ a.body.steps.length }} 步 ·
+        {{ new Date(a.body.changed).toLocaleString('zh-CN') }}
       </button>
       <p v-if="!records.length">没有匹配的记录。可从下方分析路径保存当前步骤。</p>
     </section>
@@ -139,13 +220,24 @@ function dig(labels: (string | null)[]) {
       <button v-for="m in metrics" :key="key(m)" @click="start(m)">{{ m.spec.name }}</button>
     </template>
     <fieldset v-if="report && result && library" :disabled="busy">
+      <button
+        class="mobile-toggle filters-toggle"
+        aria-controls="analysis-conditions"
+        :aria-expanded="showConditions"
+        @click="showConditions = !showConditions"
+      >
+        <span>{{ result.metric.spec.name }} · {{ period(result.query) }}</span>
+        {{ showConditions ? '收起条件' : '调整条件' }}
+      </button>
       <QueryBar
+        id="analysis-conditions"
+        :class="{ compact: !showConditions }"
         :query="result.query"
         :fields="fields"
         :metrics="metrics"
         :info="info"
         @change="run($event)"
-        @metric="run(defaultQuery($event), 'BAR')"
+        @metric="switchMetric"
       />
       <div class="trace">
         <b>分析路径</b>
@@ -156,9 +248,19 @@ function dig(labels: (string | null)[]) {
           @click="jump(i)"
           :title="period(steps[i].query)"
         >
-          {{ i + 1 }}　{{ step }}
+          {{
+            steps[i].parent != null && steps[i].parent !== i - 1
+              ? '从第' + (steps[i].parent! + 1) + '步分支 · '
+              : ''
+          }}{{ i + 1 }}　{{ step }}
         </button>
-        <button v-if="steps.length > 1" :disabled="cursor === 0" @click="jump(cursor - 1)">返回上一步</button>
+        <button
+          v-if="steps.length > 1"
+          :disabled="cursor === 0"
+          @click="jump(steps[cursor].parent ?? cursor - 1)"
+        >
+          返回上一步
+        </button>
       </div>
       <div class="brief" v-if="report.drivers.length && result.total.change !== null">
         <b>变化摘要</b>
@@ -217,7 +319,7 @@ function dig(labels: (string | null)[]) {
               :metric="result.metric"
               :library="library"
               :dataset="dataset(result.metric)"
-              @open="run(defaultQuery($event))"
+              @open="switchMetric"
               @close="mode = 'chart'"
             />
             <p>
@@ -230,7 +332,7 @@ function dig(labels: (string | null)[]) {
             <p>
               指标 {{ result.query.metric }}　/　数据集 {{ result.dataset }} v{{
                 result.metric.spec.version
-              }}　/　{{ result.batch || '实时视图' }}
+              }}　/　{{ result.batch || '实时视图' }} · 读取于 {{ readAt }}
             </p>
           </template>
           <MetricResult v-else-if="chart === 'TABLE' || !result.rows.length" :result="result" />
@@ -255,10 +357,23 @@ function dig(labels: (string | null)[]) {
         </section>
         <Drivers :analysis="report" :next="next" @focus="dig" />
       </div>
+      <label class="trace" v-if="info.actions.includes('task:feedback') && steps[cursor]?.runId">
+        这一步有帮助吗？
+        <select
+          aria-label="步骤反馈"
+          :key="steps[cursor].runId"
+          @change="rate(($event.target as HTMLSelectElement).value)"
+        >
+          <option value="">选择反馈</option>
+          <option v-for="v in ['正确', '口径', '条件', '质量', '权限', '性能']" :key="v" :value="v">
+            {{ v === '正确' ? '结果正确' : v + '问题' }}
+          </option>
+        </select>
+      </label>
       <div v-if="shelf?.edit" class="sheet tools">
         <div>
           <h2>保留分析路径</h2>
-          <p>最多 8 步。回到此前步骤后下钻会替换后续步骤。{{ dirty ? '有未保存的更改。' : '' }}</p>
+          <p>最多 8 步。回到此前步骤继续分析，原分支仍可打开。{{ dirty ? '有未保存的更改。' : '' }}</p>
         </div>
         <input aria-label="分析名称" v-model="title" maxlength="64" @input="dirty = true" />
         <button v-if="book" @click="persist(false, true)">删除路径</button>

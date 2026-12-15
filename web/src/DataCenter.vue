@@ -27,8 +27,8 @@ import {
   type Relation,
 } from './data'
 
-const props = defineProps<{ section: string; metrics: boolean; modelStart?: ModelStart }>()
-const emit = defineEmits<{ metrics: [id: string]; createModel: [input: ModelStart] }>()
+const props = defineProps<{ section: string; ticket?:{id:string;owner:number;revision:number}; metrics: boolean; modelStart?: ModelStart }>()
+const emit = defineEmits<{ reviewed:[]; metrics: [id: string]; createModel: [input: ModelStart] }>()
 const library = ref<Library>()
 const active = ref('')
 const state = ref('')
@@ -422,7 +422,8 @@ function save(action: string) {
     } else if (access.value) {
       const body = policy.value!
       const modelFields = Object.fromEntries(Object.entries(body.modelFields).filter(([, keys]) => keys.length))
-      await api('data/access', { revision: revision.value, policy: { ...body, modelFields } })
+      await api('data/access', { revision: revision.value, policy: { ...body, modelFields },requestId:props.ticket?.id,requestRevision:props.ticket?.revision })
+      if(props.ticket){emit('reviewed');return}
     } else {
       const dataset = draft.value
       await api('data/manage', { ...base, dataset })
@@ -513,6 +514,11 @@ function show(item: Asset<Dataset>) {
   })
 }
 perform(refresh).then(() => {
+  if(props.ticket && directory.value?.canAuthorize){
+    edit(directory.value.policies.find(p=>p.body.subject==='USER' && p.body.member===props.ticket?.owner))
+    if(policy.value)policy.value.member=props.ticket.owner
+    panel.value='审批数据申请 · 核对现有权限及本次变更'
+  }
   if (props.modelStart && directory.value?.canManage) edit(undefined, props.modelStart)
 })
 </script>
@@ -844,13 +850,13 @@ perform(refresh).then(() => {
           </template>
           <template v-else-if="access && policy">
             <label
-              >授权对象<select v-model="policy.subject" :disabled="!!id">
+              >授权对象<select v-model="policy.subject" :disabled="!!id||!!ticket">
                 <option value="USER">用户</option>
                 <option value="ORG">主组织</option>
               </select></label
             >
             <label
-              >StaffOS 编号<input type="number" v-model.number="policy.member" min="1" :disabled="!!id"
+              >StaffOS 编号<input type="number" v-model.number="policy.member" min="1" :disabled="!!id||!!ticket"
             /></label>
             <label><input type="checkbox" v-model="policy.enabled" />启用访问（停用将清空已选范围）</label>
             <template v-if="policy.enabled">
@@ -877,7 +883,7 @@ perform(refresh).then(() => {
             </template>
             <div class="actions">
               <p v-if="badPolicy" role="alert">每个授权范围至少选择一项。</p>
-              <button :disabled="!!badPolicy" class="primary" @click="save('policy')">保存授权</button>
+              <button :disabled="!!badPolicy" class="primary" @click="save('policy')">{{ticket?'批准并保存授权':'保存授权'}}</button>
             </div>
           </template>
           <template v-else>

@@ -8,7 +8,7 @@ import Visual from './Visual.vue'
 import Pivot from './Pivot.vue'
 import MetricResult from './MetricResult.vue'
 
-const emit = defineEmits<{ study: [q: Query]; report: [q: Query] }>()
+const emit = defineEmits<{ study: [q: Query,batch?:string|null]; report: [q: Query,cycle?:string,batch?:string|null] }>()
 const props = defineProps<{ catalog: Catalog; initial: string }>()
 const list = ref<Boards>()
 const library = ref<Library>()
@@ -67,7 +67,8 @@ async function load(id?: string) {
   list.value = items
   library.value = lib
   data.value = dir
-  active.value = items.boards.find((a) => a.id === id) ?? items.boards[0]
+  active.value = id ? items.boards.find((a) => a.id === id) : items.boards[0]
+  if (id && !active.value) throw new ApiError(403)
   results.value = []
   if (active.value) await render()
 }
@@ -372,8 +373,8 @@ perform(() => load(props.initial))
           <div class="line">
             <h2>{{ active.body.tiles[i].title }}</h2>
             <div class="controls" v-if="!large">
-              <button v-if="catalog.studies" @click="emit('study', r.query)">深入分析</button>
-              <button v-if="catalog.reports" @click="emit('report', r.query)">生成报告</button>
+              <button v-if="catalog.studies" @click="emit('study', r.query,r.batch)">深入分析</button>
+              <button v-if="catalog.reports" @click="emit('report', r.query,'',r.batch)">生成报告</button>
             </div>
           </div>
           <p v-if="Object.keys(r.query.filters).length">

@@ -6,9 +6,10 @@ import type { Directory, Asset } from './data'
 import MetricResult from './MetricResult.vue'
 import Visual from './Visual.vue'
 
-const props = defineProps<{ studies: boolean; channels: string[]; seed?: Pick<Result, 'batch' | 'query'> }>()
+const props = defineProps<{ studies: boolean; channels: string[]; origin?:string; seed?: Pick<Result, 'batch' | 'query'> }>()
 const context = ref(props.seed)
-const emit = defineEmits<{ study: [plan: Query] }>()
+const origin=ref(props.origin)
+const emit = defineEmits<{ study: [plan: Query,batch?:string|null,parent?:string] }>()
 interface Turn {
   parent?: string | null
   dataset: string
@@ -86,6 +87,7 @@ const trail = computed(() => {
 })
 const chart = ref('BAR')
 function reset(item?: Asset<Turn>) {
+  origin.value=undefined
   context.value = undefined
   if (item) dataset.value = item.body.dataset + '@' + item.body.version
   parent.value = item
@@ -261,7 +263,7 @@ load()
           </button>
         </div>
         <Visual v-if="['BAR', 'LINE'].includes(chart) && result.rows.length" :result="result" :kind="chart" />
-        <button v-if="studies" class="primary" @click="emit('study', result.query)">进入深度分析</button>
+        <button v-if="studies" class="primary" @click="emit('study', result.query,result.batch,origin)">进入深度分析</button>
         <MetricResult :result="result" />
         <div v-if="history?.rate" class="hints">
           结果反馈

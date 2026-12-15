@@ -1,3 +1,4 @@
+
 package io.staffos.dataagent;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -29,7 +30,8 @@ class ContractTest {
 			manifest = new Yaml().load(input);
 		}
 		var endpoints = new HashSet<String>();
-		for (var type : List.of(SalesController.class, DataController.class, MetricController.class, DialogController.class, BoardController.class, SpaceController.class, ReportController.class, OperationsController.class, StudyController.class))
+		for (var type : List.of(SalesController.class, DataController.class, MetricController.class, DialogController.class, BoardController.class,
+			SpaceController.class, ReportController.class, OperationsController.class, StudyController.class, TaskController.class))
 			for (var method : type.getDeclaredMethods()) {
 				var get = method.getAnnotation(GetMapping.class);
 				var post = method.getAnnotation(PostMapping.class);
@@ -43,37 +45,26 @@ class ContractTest {
 				assertThat(entries.put(key, permission.get("code"))).isNull();
 			}
 		}
-		assertThat(entries.entrySet()).contains(Map.entry("GET /metrics", "analytics:metric:read"),
-			Map.entry("POST /metrics/edit", "analytics:metric:edit"),
-			Map.entry("POST /metrics/review", "analytics:metric:publish"),
-			Map.entry("POST /explore", "analytics:explore:run"));
-		assertThat(entries.entrySet()).contains(Map.entry("GET /dialog", "analytics:chat:history"),
-			Map.entry("POST /dialog/ask", "analytics:chat:plan"),
+		assertThat(entries.entrySet()).contains(Map.entry("GET /metrics", "analytics:metric:read"), Map.entry("POST /metrics/edit", "analytics:metric:edit"),
+			Map.entry("POST /metrics/review", "analytics:metric:publish"), Map.entry("POST /explore", "analytics:explore:run"));
+		assertThat(entries.entrySet()).contains(Map.entry("GET /dialog", "analytics:chat:history"), Map.entry("POST /dialog/ask", "analytics:chat:plan"),
 			Map.entry("POST /dialog/rate", "analytics:run:rate"));
-		assertThat(entries.entrySet()).contains(Map.entry("GET /boards", "analytics:board:read"),
-			Map.entry("POST /boards/save", "analytics:board:edit"),
+		assertThat(entries.entrySet()).contains(Map.entry("GET /boards", "analytics:board:read"), Map.entry("POST /boards/save", "analytics:board:edit"),
 			Map.entry("POST /boards/render", "analytics:board:render"));
-		assertThat(entries.entrySet()).contains(Map.entry("GET /spaces", "analytics:space:read"),
-			Map.entry("POST /spaces/change", "analytics:space:manage"),
-			Map.entry("POST /spaces/review", "analytics:space:approve"),
-			Map.entry("POST /works", "analytics:work:organize"));
-		assertThat(entries.entrySet()).contains(Map.entry("GET /reports", "analytics:report:read"),
-			Map.entry("POST /reports/run", "analytics:report:run"),
-			Map.entry("POST /reports/export", "analytics:report:export"),
-			Map.entry("POST /reports/subscribe", "analytics:report:subscribe"));
-		assertThat(entries.entrySet()).contains(Map.entry("GET /studies", "analytics:study:read"),
-			Map.entry("POST /studies/run", "analytics:study:run"),
+		assertThat(entries.entrySet()).contains(Map.entry("GET /spaces", "analytics:space:read"), Map.entry("POST /spaces/change", "analytics:space:manage"),
+			Map.entry("POST /spaces/review", "analytics:space:approve"), Map.entry("POST /works", "analytics:work:organize"));
+		assertThat(entries.entrySet()).contains(Map.entry("GET /reports", "analytics:report:read"), Map.entry("POST /reports/run", "analytics:report:run"),
+			Map.entry("POST /reports/export", "analytics:report:export"), Map.entry("POST /reports/subscribe", "analytics:report:subscribe"));
+		assertThat(entries.entrySet()).contains(Map.entry("GET /studies", "analytics:study:read"), Map.entry("POST /studies/run", "analytics:study:run"),
 			Map.entry("POST /studies/save", "analytics:study:edit"), Map.entry("POST /data/profile", "analytics:data:profile"),
-			Map.entry("GET /operations", "analytics:ops:read"),
-			Map.entry("POST /operations/model", "analytics:model:manage"),
-			Map.entry("POST /jobs", "analytics:run:submit"),
-			Map.entry("POST /jobs/status", "analytics:run:read"),
+			Map.entry("GET /operations", "analytics:ops:read"), Map.entry("POST /operations/model", "analytics:model:manage"),
+			Map.entry("POST /jobs", "analytics:run:submit"), Map.entry("POST /jobs/status", "analytics:run:read"),
 			Map.entry("POST /jobs/cancel", "analytics:run:cancel"));
 		assertThat(entries.keySet()).isEqualTo(endpoints);
 		assertThat(entries).containsAllEntriesOf(Map.of("GET /catalog", "analytics:catalog:read", "POST /queries", "analytics:query:run", "POST /questions",
 			"analytics:chat:ask", "POST /dashboards/sales/render", "analytics:dashboard:render", "GET /data", "analytics:data:read", "POST /data/manage",
-			"analytics:data:manage", "POST /data/access", "analytics:access:manage", "POST /data/preview", "analytics:data:preview",
-			"POST /data/publish", "analytics:data:publish", "POST /data/import", "analytics:data:import"));
+			"analytics:data:manage", "POST /data/access", "analytics:access:manage", "POST /data/preview", "analytics:data:preview", "POST /data/publish",
+			"analytics:data:publish", "POST /data/import", "analytics:data:import"));
 	}
 
 	@Test

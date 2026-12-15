@@ -1,5 +1,5 @@
 import { computed, ref, onBeforeUnmount } from 'vue'
-import { api, ApiError } from '../sales'
+import { api, ApiError, submissionId, type Catalog } from '../sales'
 import { key, shift, type Library, type Query, type Result, type Release } from '../metrics'
 import type { Asset, Directory, Field } from '../data'
 
@@ -7,13 +7,39 @@ export type Chart = 'BAR' | 'LINE' | 'TABLE'
 export interface Step {
   query: Query
   chart: Chart
+  parent?: number | null
+  batch?: string | null
+  runId?: string
+}
+export interface RunNode {
+  id: string
+  task: string
+  parent?: string
+  query: Query
+  batch: string | null
+  chart: Chart
+  rating?: string
+  state: string
+  changed: string
+}
+export const states: Record<string, string> = {
+  AVAILABLE: '批次已就绪',
+  READY: '已完成',
+  EMPTY: '无记录',
+  WAITING: '待数据',
+  CHANGED: '批次变化',
+  CLARIFY: '待澄清',
+  FAILED: '执行失败',
+  INTERRUPTED: '已中断',
+  RUNNING: '执行中',
+  CANCELLED: '已取消',
 }
 export interface Book {
   title: string
   steps: Step[]
   changed: string
 }
-interface Shelf {
+export interface Shelf {
   items: Asset<Book>[]
   edit: boolean
 }
@@ -39,7 +65,20 @@ export const signed = (n: number | null, u: string) => (n != null && n > 0 ? '+'
 export const label = (labels: Labels) => labels.map((s) => s ?? '空值').join(' / ')
 export const period = (q: Query) => (q.start && q.end ? q.start + ' 至 ' + shift(q.end, -1) : '全部可用日期')
 
-export function useStudy(initial?: Query) {
+export function useStudy(
+  info: Catalog,
+  initial?: Query,
+  resume?: string,
+  saved?: string,
+  metricKey?: string,
+  expectedBatch?: string | null,
+) {
+  const tracked = info.actions.includes('task:read') && info.actions.includes('task:run')
+  const recent = ref<RunNode[]>([])
+  const running = ref('')
+  const pending = ref<RunNode>()
+  const readAt = ref('')
+  let generation = 0
   const library = ref<Library>()
   const data = ref<Directory>()
   const shelf = ref<Shelf>()
@@ -54,10 +93,12 @@ export function useStudy(initial?: Query) {
   const chart = ref<Chart>('BAR')
   let live = true
   onBeforeUnmount(() => {
+    generation++
     live = false
   })
   const result = computed(() => report.value?.result)
-  const dataset = (metric: Release) => data.value?.modelDefinitions[metric.spec.dataset + '@' + metric.spec.version]
+  const dataset = (metric: Release) =>
+    data.value?.modelDefinitions[metric.spec.dataset + '@' + metric.spec.version]
   const metrics = computed(() => library.value?.current.filter((m) => dataset(m)) ?? [])
   const metric = (k: string) => metrics.value.find((m) => key(m) === k)
   const dimensions = (release: Release) =>
@@ -68,6 +109,8 @@ export function useStudy(initial?: Query) {
   const problem = (err: unknown) => {
     if (err instanceof ApiError && [401, 403].includes(err.status)) {
       report.value = book.value = shelf.value = data.value = library.value = undefined
+      recent.value = []
+      pending.value = undefined
       title.value = ''
       steps.value = []
       cursor.value = -1
@@ -82,7 +125,7 @@ export function useStudy(initial?: Query) {
             : '服务暂时不可用，请稍后重试。'
   }
   async function attempt(fn: () => Promise<void>) {
-    if (busy.value) return
+    if (!live || busy.value) return
     busy.value = true
     warning.value = notice.value = ''
     try {
@@ -110,42 +153,163 @@ export function useStudy(initial?: Query) {
   }
   function apply(analysis: Analysis, kind: Chart) {
     report.value = analysis
+    readAt.value = new Date().toLocaleString('zh-CN')
     chart.value = kind
+    pending.value = undefined
   }
-  async function calculate(q: Query) {
-    const reply = await api<Analysis>('studies/run', q)
-    if (!live) throw new Error('已离开分析页')
-    return reply
-  }
-  function run(q: Query, kind: Chart = chart.value) {
-    return attempt(async () => {
-      const response = await calculate(q)
-      const next = { query: response.result.query, chart: kind }
-      const path = steps.value.slice(0, cursor.value + 1)
-      if (JSON.stringify(path.at(-1)?.query) !== JSON.stringify(next.query)) {
-        if (path.length >= 8) throw new Error('单条路径最多保留 8 步。请保存后新建分析，或回到此前步骤。')
-        path.push(next)
-        steps.value = path
-        cursor.value = path.length - 1
-        dirty.value = true
+  async function calculate(q: Query, kind: Chart, parent?: string, batch?: string | null, clarify = false) {
+    const seq = ++generation
+    const id = submissionId()
+    running.value = tracked ? id : ''
+    try {
+      if (!tracked) {
+        if (clarify) {
+          pending.value = {
+            id: '',
+            task: '',
+            query: q,
+            chart: kind,
+            batch: batch ?? null,
+            state: 'CLARIFY',
+            changed: new Date().toISOString(),
+          }
+          return
+        }
+        const answer = await api<Analysis>('studies/run', q)
+        if (batch && batch !== answer.result.batch) throw new ApiError(409)
+        return live && generation === seq ? { answer, id: undefined } : undefined
       }
-      apply(response, kind)
+      const { node, analysis } = await api<{ node: RunNode; analysis: Analysis | null }>('tasks/run', {
+        id,
+        parent,
+        query: q,
+        chart: kind,
+        batch,
+        clarify,
+      })
+      if (!live || generation !== seq) return
+      recent.value = [node, ...recent.value].slice(0, 100)
+      if (!analysis) {
+        pending.value = node
+        if (node.state === 'CHANGED' || node.state === 'WAITING') {
+          report.value = undefined
+          warning.value =
+            node.state === 'CHANGED'
+              ? '批次已变化，请核对日期后按新批次重算。'
+              : '该区间缺少完整数据。请等待数据就绪后重试，或调整日期。'
+        }
+        return
+      }
+      return { answer: analysis, id }
+    } finally {
+      if (seq === generation) running.value = ''
+    }
+  }
+  async function stop() {
+    const id = running.value
+    if (!id) return
+    generation++
+    running.value = ''
+    try {
+      await api('tasks/cancel', { id })
+      notice.value = '已停止本次分析。'
+    } catch (e) {
+      problem(e)
+    }
+  }
+  function run(q: Query, kind: Chart = chart.value, clarify = false, batch?: string | null) {
+    return attempt(async () => {
+      const from = steps.value[cursor.value]
+      if (steps.value.length >= 8 && !clarify && JSON.stringify(from?.query) !== JSON.stringify(q))
+        throw new Error('当前作品最多保存 8 步。请先保存，再新建分析。')
+      const predecessor = pending.value?.state === 'CLARIFY' ? pending.value : undefined
+      const response = await calculate(
+        q,
+        kind,
+        predecessor?.id ?? from?.runId,
+        batch ?? predecessor?.batch ?? from?.batch,
+        clarify,
+      )
+      if (!response) return
+      const { answer, id } = response
+      if (!from) title.value = answer.result.metric.spec.name + '分析'
+      const next = {
+        query: answer.result.query,
+        chart: kind,
+        parent: from ? cursor.value : null,
+        batch: answer.result.batch,
+        runId: id,
+      }
+      if (JSON.stringify(from?.query) !== JSON.stringify(next.query)) {
+        steps.value.push(next)
+        cursor.value = steps.value.length - 1
+        dirty.value = true
+      } else Object.assign(from, next, { parent: from.parent })
+      apply(answer, kind)
     })
   }
   function jump(index: number, asset?: Asset<Book>) {
     if (asset && dirty.value && !confirm('放弃当前未保存的分析路径并打开所选记录？')) return
     return attempt(async () => {
       const step = (asset?.body.steps ?? steps.value)[index]
-      const response = await calculate(step.query)
+      const response = await calculate(step.query, step.chart, step.runId, step.batch)
+      if (!response) return
       if (asset) {
-        steps.value = asset.body.steps
+        steps.value = asset.body.steps.map((s) => ({ ...s }))
         book.value = asset
         title.value = asset.body.title
         dirty.value = false
       }
+      steps.value[index].runId = response.id
+      steps.value[index].batch = response.answer.result.batch
       cursor.value = index
-      apply(response, step.chart)
+      apply(response.answer, step.chart)
     })
+  }
+  function reopen(node: RunNode) {
+    return attempt(() => restore(node))
+  }
+  async function restore(node: RunNode, follow?: Query) {
+    if (node.state === 'CLARIFY') {
+      if (!info.dialog) throw new Error('当前无法继续问数，请选择可用指标重新分析。')
+      pending.value = node
+      report.value = undefined
+      return
+    }
+    const response = await calculate(
+      follow ?? node.query,
+      node.chart,
+      node.id,
+      follow ? (expectedBatch ?? node.batch) : node.batch,
+    )
+    if (!response) return
+    const chain = [follow ? recent.value[0] : node]
+    while (chain.length < 8) {
+      const previous = recent.value.find((n) => n.id === chain[0].parent && n.task === node.task)
+      if (!previous) break
+      chain.unshift(previous)
+    }
+    steps.value = chain
+      .filter(
+        (s, i) =>
+          i === chain.length - 1 ||
+          (['READY', 'EMPTY'].includes(s.state) &&
+            JSON.stringify(s.query) !== JSON.stringify(chain[i + 1].query)),
+      )
+      .map((s, i) => ({
+        query: s.query,
+        chart: s.chart,
+        batch: s.batch,
+        parent: i ? i - 1 : null,
+        runId: s.id,
+      }))
+    cursor.value = steps.value.length - 1
+    steps.value[cursor.value].runId = response.id
+    steps.value[cursor.value].batch = response.answer.result.batch
+    title.value = response.answer.result.metric.spec.name + '分析'
+    book.value = undefined
+    dirty.value = false
+    apply(response.answer, node.chart)
   }
   function switchChart(kind: Chart) {
     chart.value = kind
@@ -171,7 +335,7 @@ export function useStudy(initial?: Query) {
         id: copy ? null : book.value?.id,
         revision: copy ? 0 : (book.value?.revision ?? 0),
         title: title.value.trim(),
-        steps: steps.value,
+        steps: steps.value.map(({ query, chart, parent, batch }) => ({ query, chart, parent, batch })),
         remove,
       })
       book.value = remove ? undefined : saved
@@ -183,10 +347,12 @@ export function useStudy(initial?: Query) {
   function start(m: Release) {
     if (dirty.value && !confirm('新建分析将清除未保存的步骤，继续吗？')) return
     return attempt(async () => {
-      const answer = await calculate(defaultQuery(m))
+      const response = await calculate(defaultQuery(m), 'BAR')
+      if (!response) return
+      const { answer, id } = response
       book.value = undefined
       title.value = m.spec.name + '分析'
-      steps.value = [{ query: answer.result.query, chart: 'BAR' }]
+      steps.value = [{ query: answer.result.query, chart: 'BAR', batch: answer.result.batch, runId: id }]
       cursor.value = 0
       dirty.value = false
       apply(answer, 'BAR')
@@ -194,19 +360,42 @@ export function useStudy(initial?: Query) {
   }
   function init() {
     return attempt(async () => {
-      const [lib, d, list] = await Promise.all([
+      const [lib, d, list, history] = await Promise.all([
         api<Library>('metrics'),
         api<Directory>('data'),
         api<Shelf>('studies'),
+        tracked ? api<RunNode[]>('tasks') : Promise.resolve([]),
       ])
       if (!live) return
       library.value = lib
       data.value = d
       shelf.value = list
-      const m = initial ? metric(initial.metric) : (metric('NET@2') ?? metrics.value[0])
+      recent.value = history
+      if (resume) {
+        const node = history.find((n) => n.id === resume)
+        if (!node) throw new Error('原任务已不可用，请重新选择指标。')
+        return restore(node, initial)
+      }
+      if (saved) {
+        const item = list.items.find((a) => a.id === saved)
+        if (!item) throw new Error('作品不可用，请核对权限和版本。')
+        const last = item.body.steps.at(-1)!
+        const res = await calculate(last.query, last.chart, undefined, last.batch)
+        if (!res) return
+        steps.value = item.body.steps.map((s) => ({ ...s }))
+        cursor.value = steps.value.length - 1
+        steps.value[cursor.value].runId = res.id
+        book.value = item
+        title.value = item.body.title
+        return apply(res.answer, last.chart)
+      }
+      const m = initial ? metric(initial.metric) : metricKey ? metric(metricKey) : metric('NET@2')
+      if (!initial && !metricKey && !m && metrics.value.length) return
       if (!m) throw new Error('暂无匹配的已发布指标，请检查数据集授权及指标版本。')
-      const answer = await calculate(initial ?? defaultQuery(m))
-      steps.value = [{ query: answer.result.query, chart: 'BAR' }]
+      const response = await calculate(initial ?? defaultQuery(m), 'BAR', undefined, expectedBatch)
+      if (!response) return
+      const { answer, id } = response
+      steps.value = [{ query: answer.result.query, chart: 'BAR', batch: answer.result.batch, runId: id }]
       cursor.value = 0
       title.value = m.spec.name + '分析'
       apply(answer, 'BAR')
@@ -214,6 +403,14 @@ export function useStudy(initial?: Query) {
   }
   init()
   return {
+    recent,
+    running,
+    readAt,
+    pending,
+    reopen,
+    stop,
+    problem,
+    attempt,
     library,
     shelf,
     book,

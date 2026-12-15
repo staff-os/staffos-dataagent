@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 816" role="img" aria-labelledby="title desc">
+  <title id="title">DataAgent 从一个问题到一次决策</title>
+  <desc id="desc">从提问、已有图表或上次分析开始。只在缺少条件时补充数据和口径。得到结果后可以继续追问、结束、保存或安排复盘。</desc>
+  <defs>
+    <style>
+      text {font-family:"Microsoft YaHei","Noto Sans SC","PingFang SC",sans-serif;fill:#302f2c;font-size:20px}
+      .title {font-size:31px;font-weight:700}
+      .head {font-size:21px;font-weight:700}
+      .note {font-size:16px;fill:#615f59}
+      .example {font-size:17px;fill:#464541}
+      .box {fill:white;stroke:#77746e;stroke-width:1.6}
+      .line {fill:none;stroke:#484640;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;marker-end:url(#arrow)}
+      .return {fill:none;stroke:#696760;stroke-width:1.8;stroke-dasharray:5 6;marker-end:url(#arrow)}
+    </style>
+    <marker id="arrow" viewBox="0 0 10 10" markerWidth="9" markerHeight="9" refX="8" refY="5" orient="auto">
+      <path d="M1 1 Q5 3 8 5 L1 9" fill="none" stroke="#484640" stroke-width="1.5" stroke-linecap="round"/>
+    </marker>
+  </defs>
+  <rect width="1120" height="816" fill="white"/>
+  <text x="42" y="58" class="title">从一个问题到一次决策</text>
+  <text x="1072" y="55" text-anchor="end" class="note">DataAgent  /  分析任务设计</text>
+  <path d="M43 78 Q547 80 1074 78" fill="none" stroke="#dededb" stroke-width="1.4"/>
+  <g class="line">
+    <path d="M560 195 Q559 220 560 245"/>
+    <path d="M560 380 Q561 404 560 437"/>
+    <path d="M713 313 Q755 314 799 313"/>
+    <path d="M560 537 Q559 562 560 588"/>
+    <path d="M560 589 V636"/>
+    <path d="M560 589 H213 Q201 589 201 601 V636"/>
+    <path d="M560 589 H907 Q919 589 919 601 V636"/>
+  </g>
+  <path class="return" d="M941 252 V233 Q941 221 929 221 H641 Q630 221 630 233 V274"/>
+  <path class="return" d="M350 488 H188 Q176 488 176 476 V325 Q176 313 188 313 H403"/>
+  <g text-anchor="middle">
+    <rect x="350" y="110" width="420" height="85" rx="40" fill="#edf3fa" stroke="#65788a" stroke-width="1.7"/>
+    <text x="560" y="145" class="head">上周净销售额为什么下降？</text>
+    <text x="560" y="174" class="note">直接问 · 点开一张图 · 接着上次分析</text>
+    <path d="M560 248 Q636 279 713 313 L560 380 Q481 346 407 313 Z" fill="#fff4d8" stroke="#635b49" stroke-width="1.8"/>
+    <text x="560" y="308" class="head">能可靠回答吗？</text>
+    <text x="560" y="335" class="note">口径 · 授权 · 数据</text>
+    <text x="584" y="415" class="note">能</text>
+    <text x="757" y="298" class="note">还不能</text>
+    <rect x="803" y="252" width="276" height="124" rx="14" class="box"/>
+    <text x="941" y="285" class="head">只补缺少的条件</text>
+    <text x="941" y="316" class="note">澄清口径、选数据或申请权限</text>
+    <text x="941" y="344" class="note">缺批次时等待，保留原任务</text>
+    <text x="858" y="205" class="note">补齐后再检查</text>
+    <rect x="63" y="365" width="226" height="72" rx="8" fill="white"/>
+    <text x="176" y="392" class="head">继续追问</text>
+    <text x="176" y="422" class="note">只看华东线上 → 25 万元</text>
+    <rect x="350" y="440" width="420" height="97" rx="14" fill="#eaf5ee" stroke="#577663" stroke-width="1.8"/>
+    <text x="560" y="478" class="head">净额 80 万元，减少 20 万元</text>
+    <text x="560" y="510" class="example">华东少 25 万元，华北多 5 万元</text>
+    <path d="M794 462 Q862 458 923 462" stroke="#fff1cc" stroke-width="11" stroke-linecap="round" fill="none"/>
+    <text x="791" y="465" text-anchor="start" font-weight="700">证据到哪里？</text>
+    <text x="791" y="495" text-anchor="start" class="note">收退款能解释差额。</text>
+    <text x="791" y="521" text-anchor="start" class="note">是否与促销有关，还需核实。</text>
+    <circle cx="560" cy="589" r="4" fill="#484640"/>
+    <rect x="46" y="640" width="310" height="90" rx="14" class="box"/>
+    <text x="201" y="677" class="head">这次看完就够了</text>
+    <text x="201" y="706" class="note">核对明细，结束或反馈</text>
+    <rect x="405" y="640" width="310" height="90" rx="14" class="box"/>
+    <text x="560" y="677" class="head">下次还要分析</text>
+    <text x="560" y="706" class="note">保存路径、做看板或订阅提醒</text>
+    <rect x="764" y="640" width="310" height="90" rx="14" class="box"/>
+    <text x="919" y="677" class="head">和同事一起复核</text>
+    <text x="919" y="706" class="note">生成报告或提交项目分享</text>
+  </g>
+  <text x="46" y="777" class="note">示例使用本机模拟账本。每次重算都按当前用户的权限取数，分享不会传递作者的数据范围。</text>
+</svg>

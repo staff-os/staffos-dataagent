@@ -208,6 +208,86 @@ menus:
         type: API
         method: POST
         url: /studies/save
+      - code: analytics:task:read
+        name: 查看本人分析任务
+        type: API
+        method: GET
+        url: /tasks
+      - code: analytics:task:run
+        name: 执行分析步骤
+        type: API
+        method: POST
+        url: /tasks/run
+      - code: analytics:task:cancel
+        name: 停止本次分析
+        type: API
+        method: POST
+        url: /tasks/cancel
+      - code: analytics:request:read
+        name: 查看个人申请
+        type: API
+        method: GET
+        url: /requests
+      - code: analytics:request:submit
+        name: 提交或撤销申请
+        type: API
+        method: POST
+        url: /requests
+      - code: analytics:request:review
+        name: 复核数据申请
+        type: API
+        method: GET
+        url: /requests/inbox
+      - code: analytics:request:reject
+        name: 退回数据申请
+        type: API
+        method: POST
+        url: /requests/reject
+      - code: analytics:usage:read
+        name: 查看本人模型用量
+        type: API
+        method: GET
+        url: /usage
+      - code: analytics:guide:read
+        name: 查看分析指引
+        type: API
+        method: GET
+        url: /guides
+      - code: analytics:guide:submit
+        name: 提交分析指引
+        type: API
+        method: POST
+        url: /guides/submit
+      - code: analytics:guide:review
+        name: 复核与停用指引
+        type: API
+        method: POST
+        url: /guides/review
+      - code: analytics:guide:run
+        name: 执行已发布分析技能
+        type: API
+        method: POST
+        url: /guides/run
+      - code: analytics:calendar:read
+        name: 发现只读活动日历
+        type: API
+        method: GET
+        url: /calendar
+      - code: analytics:calendar:enable
+        name: 启用个人活动日历
+        type: API
+        method: POST
+        url: /calendar/enable
+      - code: analytics:calendar:call
+        name: 查询活动日期证据
+        type: API
+        method: POST
+        url: /calendar/call
+      - code: analytics:task:feedback
+        name: 评价分析步骤
+        type: API
+        method: POST
+        url: /tasks/feedback
 roleTemplates:
   - code: analytics:pilot_viewer
     name: 周报查看者

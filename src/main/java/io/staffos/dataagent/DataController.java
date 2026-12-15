@@ -1,3 +1,4 @@
+
 package io.staffos.dataagent;
 
 import java.util.List;
@@ -36,7 +37,7 @@ class DataController {
 	record Selection(String id, int version) {
 	}
 
-	record Authorization(int revision, Policy policy) {
+	record Authorization(int revision, Policy policy, String requestId, Integer requestRevision) {
 	}
 
 	@ModelAttribute
@@ -69,16 +70,16 @@ class DataController {
 		result.put("versions", authorize ? datasets.grantable(actor) : List.of());
 		result.put("retirable", publish ? datasets.retirable(actor) : Map.of());
 		result.put("policies", authorize ? meta.list(actor.tenant(), "policy", Policy.class) : List.of());
-		result.put("limits", authorize ? Map.of("regions", actor.scope().regions(), "channels", actor.scope().channels(),
-			"metrics", actor.scope().metrics(), "dimensions", actor.scope().dimensions()) : Map.of());
+		result.put("limits", authorize ? Map.of("regions", actor.scope().regions(), "channels", actor.scope().channels(), "metrics", actor.scope().metrics(),
+			"dimensions", actor.scope().dimensions()) : Map.of());
 		confirm(request, actor);
 		return result;
 	}
 
 	@PostMapping(value = "/data/import", consumes = "multipart/form-data")
-	Object upload(@RequestParam("file") MultipartFile file, @RequestParam("name") String name,
-		@RequestParam("engine") Warehouse.Engine engine, @RequestParam("region") String region, @RequestParam("channel") String channel,
-		@RequestParam(name = "sheet", defaultValue = "1") int sheet, HttpServletRequest request) throws IOException {
+	Object upload(@RequestParam("file") MultipartFile file, @RequestParam("name") String name, @RequestParam("engine") Warehouse.Engine engine,
+		@RequestParam("region") String region, @RequestParam("channel") String channel, @RequestParam(name = "sheet", defaultValue = "1") int sheet,
+		HttpServletRequest request) throws IOException {
 		var actor = access.actor(request);
 		actor.require("data:read");
 		actor.manage("data:manage");
@@ -156,7 +157,8 @@ class DataController {
 	private Object savePolicy(Authorization grant, HttpServletRequest request, Actor actor) {
 		meta.lockCatalog(actor.tenant());
 		var p = grant.policy();
-		if (p == null || p.member() <= 0 || p.subject() == null || p.subject() == StaffAccess.Subject.USER && (p.member() == actor.uid() || access.bootstrap(actor.tenant(), p.member())))
+		if (p == null || p.member() <= 0 || p.subject() == null
+			|| p.subject() == StaffAccess.Subject.USER && (p.member() == actor.uid() || access.bootstrap(actor.tenant(), p.member())))
 			throw SalesPlan.invalid();
 		var scope = actor.scope();
 		if (p.enabled()) {
@@ -165,18 +167,23 @@ class DataController {
 				|| !scope.metrics().containsAll(p.metrics())) throw SalesScope.denied();
 			var versions = datasets.grantable(actor).stream().collect(java.util.stream.Collectors.toMap(Datasets.Version::ref, v -> v));
 			if (p.datasets() == null || p.datasets().stream().anyMatch(ref -> !versions.containsKey(ref) || !versions.get(ref).legacy())
-				|| !p.datasets().isEmpty() && (p.metrics().size() != SalesPlan.Metric.values().length
-					|| p.dimensions().size() != SalesPlan.Dimension.values().length)
+				|| !p.datasets().isEmpty()
+					&& (p.metrics().size() != SalesPlan.Metric.values().length || p.dimensions().size() != SalesPlan.Dimension.values().length)
 				|| p.modelFields().size() > 100) throw SalesScope.denied();
 			for (var item : p.modelFields().entrySet()) {
 				var available = versions.get(item.getKey());
 				var fields = item.getValue();
-				if (available == null || available.legacy() || fields == null || fields.isEmpty()
-					|| fields.size() > available.fields().size() || fields.stream().distinct().count() != fields.size()
+				if (available == null || available.legacy() || fields == null || fields.isEmpty() || fields.size() > available.fields().size()
+					|| fields.stream().distinct().count() != fields.size()
 					|| !available.fields().stream().map(Warehouse.Field::key).toList().containsAll(fields)) throw SalesScope.denied();
 			}
 		} else {
 			p = new Policy(p.subject(), p.member(), false, List.of(), List.of(), List.of(), List.of(), List.of(), Map.of());
+		}
+		if (grant.requestId() != null) {
+			actor.manage("request:review");
+			if (!p.enabled() || p.subject() != StaffAccess.Subject.USER || grant.requestRevision() == null) throw SalesPlan.invalid();
+			Requests.approve(meta, actor, grant.requestId(), grant.requestRevision(), p.member());
 		}
 		confirm(request, actor);
 		return meta.save(actor, "policy", p.id(), grant.revision(), p);

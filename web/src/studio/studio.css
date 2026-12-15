@@ -137,6 +137,31 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+.studio .mobile-toggle {
+  display: none;
+}
+@media (max-width: 680px) {
+  .studio .compact {
+    display: none;
+  }
+  .studio .mobile-toggle {
+    display: inline-flex;
+    min-height: 40px;
+    align-items: center;
+    color: var(--accent);
+  }
+  .studio .filters-toggle {
+    width: 100%;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .filters-toggle span {
+    font-size: 12px;
+    white-space: normal;
+    text-align: left;
+    color: var(--muted);
+  }
+}
 @media (max-width: 580px) {
   .score {
     gap: 12px;

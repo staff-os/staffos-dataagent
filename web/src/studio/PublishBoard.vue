@@ -39,7 +39,17 @@ async function save() {
   try {
     const result = await api<Asset<Board>>('boards/save', {
       revision: 0,
-      board: { title: title.value.trim(), tiles: selected.value.map((t) => t.entry) },
+      board: {
+        title: title.value.trim(),
+        tiles: selected.value.map(({ entry }) =>
+          entry.window === 'FIXED'
+            ? entry
+            : {
+                ...entry,
+                bounds: { start: null, end: null, filters: entry.bounds?.filters ?? {} },
+              },
+        ),
+      },
     })
     emit('open', result.id)
   } catch (e) {
@@ -71,6 +81,14 @@ async function save() {
           </div>
         </div>
         <template v-if="t.selected">
+          <label v-if="t.entry.time"
+            >日期规则
+            <select v-model="t.entry.window" :aria-label="'日期规则 ' + (t.id + 1)">
+              <option value="FIXED">固定日期</option>
+              <option value="WEEK">上一个完整自然周</option>
+              <option value="MONTH">上一个完整自然月</option>
+            </select>
+          </label>
           <input v-model.trim="t.entry.title" :aria-label="'组件标题 ' + (i + 1)" maxlength="64" required />
           <div class="line">
             <select v-model="t.entry.chart" :aria-label="'组件图表 ' + (i + 1)">
@@ -79,7 +97,8 @@ async function save() {
                 :key="code"
                 :value="code"
                 :disabled="
-                  code !== 'TABLE' && t.entry.groups.length !== (code === 'NUMBER' ? 0 : code === 'PIVOT' ? 2 : 1)
+                  code !== 'TABLE' &&
+                  t.entry.groups.length !== (code === 'NUMBER' ? 0 : code === 'PIVOT' ? 2 : 1)
                 "
               >
                 {{ name }}
