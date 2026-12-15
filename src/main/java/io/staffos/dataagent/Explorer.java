@@ -42,7 +42,7 @@ class Explorer {
 	record Result(Query query, Release metric, String dataset, String batch, Interval prior, Item total, List<Item> rows) {
 	}
 
-	private record Bucket(boolean prior, boolean total, List<String> labels, BigDecimal value, Map<String, BigDecimal> components) {
+	record Bucket(boolean prior, boolean total, List<String> labels, BigDecimal value, Map<String, BigDecimal> components) {
 	}
 
 	private final Datasets datasets;
@@ -51,6 +51,8 @@ class Explorer {
 
 	@org.springframework.beans.factory.annotation.Value("${dataagent.rollup:false}")
 	private boolean rollup;
+	@org.springframework.beans.factory.annotation.Value("${dataagent.ledger-window:true}")
+	private boolean ledgerWindow;
 	private final ResultCache cache;
 
 	Explorer(Datasets datasets, Semantics semantics, SalesService sales, ResultCache cache) {
@@ -238,7 +240,10 @@ class Explorer {
 				boolean summarized = !direct && rollup && ledger && Semantics.SALES.contains(metric);
 				var conditions = where;
 				java.util.function.Supplier<Result> compute = () -> {
-					var buckets = execute(table, q, prior, tree, conditions, args, summarized, components != null);
+					var buckets = ledgerWindow && ledger && !rollup && !direct && components == null
+						&& LedgerWindow.eligible(actor, table, snapshot, q, checked)
+						? cache.ledger.execute(actor, table, snapshot, q, checked, conditions, args)
+						: execute(table, q, prior, tree, conditions, args, summarized, components != null);
 					if (components != null) {
 						for (var r : tree.values()) {
 							var input = new Query(r.key(), q.groups(), q.filters(), q.time(), q.start(), q.end(), q.compare());

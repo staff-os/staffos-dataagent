@@ -9,6 +9,7 @@ import org.springframework.stereotype.Component;
 
 @Component
 class ResultCache {
+	final LedgerWindow ledger = new LedgerWindow();
 	record Key(StaffAccess.Actor actor, Explorer.Query query, Semantics.Release metric, Datasets.Definition dataset, SalesService.Snapshot batch, String generation) {
 	}
 	private record Entry(Explorer.Result result, long at) {
@@ -41,7 +42,11 @@ class ResultCache {
 
 	Map<String, Long> stats() {
 		synchronized (entries) {
-			return Map.of("entries", (long) entries.size(), "hits", hits.sum(), "misses", misses.sum());
+			var counts = new java.util.HashMap<>(ledger.stats());
+			counts.put("entries", (long) entries.size());
+			counts.put("hits", hits.sum());
+			counts.put("misses", misses.sum());
+			return counts;
 		}
 	}
 }

@@ -5,9 +5,9 @@
 交付包面向 Linux amd64 和支持 !reset 的 Docker Compose。压缩包外的 .sha256 文件校验整个包，解压目录中的 SHA256SUMS 校验每一项。仅在受信任的构建机运行打包脚本。部署包中不含用户配置、凭据或业务数据。
 
 ```sh
-sha256sum -c StaffOS-DataAgent-1.30.0-linux-amd64.tar.gz.sha256
-tar -xzf StaffOS-DataAgent-1.30.0-linux-amd64.tar.gz
-cd StaffOS-DataAgent-1.30.0-linux-amd64
+sha256sum -c StaffOS-DataAgent-1.31.0-linux-amd64.tar.gz.sha256
+tar -xzf StaffOS-DataAgent-1.31.0-linux-amd64.tar.gz
+cd StaffOS-DataAgent-1.31.0-linux-amd64
 sha256sum -c SHA256SUMS
 docker load -i images.tar
 docker compose -f compose.yaml -f deploy/offline.yaml config --quiet
@@ -49,7 +49,7 @@ bash deploy/verify-restore.sh "$bundle"
 不带 `--with-files` 的旧式 `bash deploy/backup.sh /受控备份目录` 只产生元数据库备份和校验值，缺少上传库，不能单独完整恢复含文件连接的部署。
 
 ```sh
-export RESTORE_IMAGE=staffos-dataagent-postgres:1.30.0
+export RESTORE_IMAGE=staffos-dataagent-postgres:1.31.0
 bash deploy/verify-restore.sh /受控备份目录/dataagent-时间戳.dump
 ```
 
@@ -102,3 +102,12 @@ docker compose exec -T analytics-api sh -c 'test -r /run/staffos-access/entitlem
 ## 外部连接池排队
 
 PostgreSQL 和 MySQL 的每个活动池限制 4 个物理连接，最多同时受理 8 个借用流程。队列已满时返回 429，服务调度按原有退避计划重试。查看[运行情况和排查说明](data-center.md#连接运行情况与同库复用)。使用 `python tests/source_load.py` 在独立临时库复现重复引用和突发请求。请勿在共享网关上运行压力测试。
+
+## 封账查询和看板首屏
+
+在未配置数据库预汇总的 PostgreSQL 分析库中，完整的两周封账批次支持一次读取、按日汇总。不同图表可以复用同一份日汇总。合计、均值和比例按总收款和总笔数重新计算。启用前必须保证已完成批次内容不可修改，补数须发布新批次号。
+
+- 命中条件是内置销售模型及指标，完整批次，适用的日期、区域、渠道和收退款类型维度，可选区域和渠道筛选。已授权输入按日期、区域、渠道和交易类型最多 1,024 组。只合并同一用户、同一授权、同一模型定义、同一批次及相同过滤条件的数据。进程最多保留 64 份，每份最多复用 5 分钟。访问前后仍校验权限和批次。
+- 仅查三天等更短窗口、自定义指标和其他模型按原有查询计划执行。指标试算、分解和「核对源数据」不使用新缓存。预汇总视图已启用时优先使用该视图。需要对照时可设 `DATAAGENT_LEDGER_WINDOW=false`，重建应用容器。它只关闭日汇总复用，单次结果仍按已完成批次和授权缓存。
+- 在「运行管理」查看进程的结果缓存命中次数、日汇总保留批数、读取明细次数及复用次数。两个计数分别描述最终结果和中间日汇总，不能相加作为请求总量。
+- 首次加载的基准测试可以分别运行 `python tests/board_load.py overview` 和 `python tests/board_load.py returns`。每次都会创建隔离项目和 100 万笔合成事件，20 个独立 Chromium 会话在空白页就绪后并发打开看板链接，测到数字和图表可见再等待两帧。耗时包含网页加载，不含登录凭据输入。无数据库预汇总时检查 60 个组件请求只为 20 个账号各读取一遍明细，账号间不能复用。加 `--rollup` 使用预汇总视图。

@@ -20,7 +20,7 @@ interface Operations {
   events: Event[]
   totals: { events: number; calls: number; errors: number; slow: number; tokens: number }
   queue: { running: number; waiting: number; capacity: number }
-  cache: { entries: number; hits: number; misses: number }
+  cache: { entries: number; hits: number; misses: number; windows: number; scans: number; reused: number }
 }
 const info = ref<Operations>()
 const selected = ref<Model>()
@@ -154,6 +154,9 @@ load()
       </p>
       <p>
         批次缓存 · {{ info.cache.entries }} 条，命中 {{ info.cache.hits }} 次，未命中 {{ info.cache.misses }} 次
+      </p>
+      <p v-if="info.cache.scans" class="ledger-totals">
+        已封账日汇总 · 保留 {{ info.cache.windows }} 批，读取明细 {{ info.cache.scans }} 次，复用 {{ info.cache.reused }} 次。按账号隔离，统计自进程启动。
       </p>
       <div class="sheet table">
         <table>

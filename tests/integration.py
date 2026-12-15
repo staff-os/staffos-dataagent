@@ -1114,6 +1114,39 @@ def verify_metric_tree(call):
     print("同批次试算、新旧口径差额、范围校验和草稿隔离通过")
 
 
+def verify_ledger_window(call, rollup):
+    from datetime import date, timedelta
+
+    def stats():
+        return call("operations", sid="manager")["cache"]
+
+    end = date.fromisoformat(call("metrics", sid="manager")["end"])
+    query = dict(metric="NET@2", groups=["region", "channel"], filters={"channel": "线上", "region": "华东"},
+                 time="posted_day", start=str(end - timedelta(days=7)), end=str(end), compare="PREVIOUS")
+    before = stats()
+    metrics = ["PAID@1", "REFUND@1", "PAY_COUNT@1", "RETURN_COUNT@1", "NET@2", "PAY_AVG@1",
+               "RETURN_AVG@1", "PAY_MAX@1", "PAY_MIN@1", "RETURN_RATE@1"]
+    for i, metric in enumerate(metrics):
+        groups = [["region"], ["posted_day"], ["kind"], [], ["region", "channel"]][i % 5]
+        item = dict(query, metric=metric, groups=groups)
+        result = call("explore", item, "manager")
+        proof = call("explore/verify", item, "manager")
+        assert proof["result"] == result, (metric, groups)
+    after = stats()
+    assert after["scans"] - before["scans"] == (0 if rollup else 1), (before, after)
+    assert after["reused"] - before["reused"] == (0 if rollup else 9)
+    call("explore", query, "reviewer")
+    assert stats()["scans"] - after["scans"] == (0 if rollup else 1)
+    check = stats()
+    narrow = dict(query, start=str(end - timedelta(days=3)))
+    single = call("explore", narrow, "manager")
+    assert single == call("explore/verify", narrow, "manager")["result"]
+    assert stats()["scans"] == check["scans"] and stats()["reused"] == check["reused"]
+    call("explore", dict(query, filters={"region":"华南"}), "manager", 403)
+    assert stats()["scans"] == check["scans"]
+    print("封账本期和上期十项指标、日期及退款分组、独立账号、短窗口回退和越界请求验证通过")
+
+
 def verify_studies(call):
     from datetime import date, timedelta
 
@@ -1846,6 +1879,7 @@ DATAAGENT_DIRECT_TARGETS=POSTGRESQL@warehouse:5432/postgres
         if "--recovery" in sys.argv:
             from recovery_check import run_check
             return run_check(call, args)
+        verify_ledger_window(call, rollup)
         verify_dialog(call)
         verify_studies(call)
         verify_boards(call)

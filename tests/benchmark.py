@@ -15,7 +15,7 @@ from integration import integration
 from verify_benchmark import verify
 
 
-def benchmark(origin, sql, seconds, rollup, output):
+def seed(sql, rollup):
     sql("""
     CREATE TABLE load_event AS SELECT 1::bigint AS tenant_id, 'pg-test'::text AS batch_id,
         b.monday-1-(n%14) AS posted_day, CASE WHEN n%3=0 THEN '华东' ELSE '华北' END AS region,
@@ -29,6 +29,10 @@ def benchmark(origin, sql, seconds, rollup, output):
     """)
     if rollup:
         sql(Path("deploy/rollup.sql").read_text(encoding="utf8") + "\nGRANT SELECT ON sales_rollup_v TO reader;")
+
+
+def benchmark(origin, sql, seconds, rollup, output):
+    seed(sql, rollup)
 
     def call(i, path, data=None):
         headers = {
