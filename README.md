@@ -1,10 +1,10 @@
 # StaffOS DataAgent
 
-StaffOS 商业智能子产品 1.31，产品键 `analytics`。支持[智能报告与订阅](docs/analytics/reports.md)、[项目空间与作品协作](docs/analytics/spaces.md)、[仪表板与自助分析](docs/analytics/boards.md)、[多轮智能问数](docs/analytics/dialog.md)、[指标中心与通用查询](docs/analytics/metrics.md)、[数据中心与独立元数据库](docs/analytics/data-center.md)。数据中心支持 [Excel、CSV 预检与按列导入](docs/analytics/data-center.md#文件导入预检)，以及 MySQL、PostgreSQL、Hive、ClickHouse 只读视图。默认 Compose 只在本机提供 H2 演示。
+StaffOS 商业智能子产品 1.32，产品键 `analytics`。支持[智能报告与订阅](docs/analytics/reports.md)、[项目空间与作品协作](docs/analytics/spaces.md)、[仪表板与自助分析](docs/analytics/boards.md)、[多轮智能问数](docs/analytics/dialog.md)、[指标中心与通用查询](docs/analytics/metrics.md)、[数据中心与独立元数据库](docs/analytics/data-center.md)。数据中心支持 [Excel、CSV 预检与按列导入](docs/analytics/data-center.md#文件导入预检)，以及 MySQL、PostgreSQL、Hive、ClickHouse 只读视图。默认 Compose 只在本机提供 H2 演示。
 
 从「数据接入与建模」进入[数据连接巡检、可视化关联和字段血缘](docs/analytics/data-center.md#数据连接巡检与字段同步)。支持外部 PostgreSQL 和 MySQL 的只读连接池、字段变化确认、个人快照的日期窗口增量刷新、[跨源执行诊断](docs/analytics/data-center.md#执行诊断与跨源读取)，以及[全量质量试跑、异常批次拦截与修复重跑](docs/analytics/data-center.md#全量质量试跑与异常批次处理)。
 
-左侧按[六个业务模块](docs/analytics/workflow.md)组织。数据连接可批量巡检，数据模型可清洗合并、比较和恢复历史版本，后台调度支持 [StaffOS 授权复核和告警确认](docs/analytics/operations.md#后台调度授权)，指标中心支持发布前试算。问数、分析、看板和报告可[核对源数据](docs/analytics/workflow.md#核对源数据)。
+左侧按[六个业务模块](docs/analytics/workflow.md)组织。数据连接可批量巡检，数据模型可清洗合并、配置[固定筛选](docs/analytics/data-center.md#模型固定筛选)、比较和恢复历史版本，后台调度支持 [StaffOS 授权复核和告警确认](docs/analytics/operations.md#后台调度授权)，指标中心支持发布前试算。问数、分析、看板和报告可[核对源数据](docs/analytics/workflow.md#核对源数据)。
 
 **[按分析流程使用](docs/analytics/workflow.md)** · **[离线部署与运行管理](docs/analytics/operations.md)** · [上传库备份与隔离恢复](docs/analytics/operations.md#上传库和元数据库同批备份) · **[打开接入指南](docs/analytics/integration.md)** · [实际运行清单](src/main/resources/META-INF/platform-manifest.yaml) · [授权示例](deploy/policy.example.json) · [隔离验收](tests/integration.py) · [1.0 测试报告](docs/analytics/validation-1.0.md)
 

@@ -24,11 +24,15 @@ final class Preparation {
 	}
 	record Append(String source, String view, Map<String,String> mapping) {}
 	record Spec(List<Append> append, List<Step> steps, List<String> keys, String orderBy,
+			@com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) RowFilters.Rule filter,
 			@JsonIgnore Definition original) {
-		Spec bind(Definition d) { return new Spec(append,steps,keys,orderBy,d); }
+		Spec(List<Append> append, List<Step> steps, List<String> keys, String orderBy, Definition original) {
+			this(append, steps, keys, orderBy, null, original);
+		}
+		Spec bind(Definition d) { return new Spec(append,steps,keys,orderBy,filter,d); }
 		boolean uses(String id) { return append.stream().anyMatch(a -> id.equals(a.source())); }
 		boolean changesRows(String key) {
-			return keys.contains(key) || key.equals(orderBy) || steps.stream().anyMatch(s -> key.equals(s.key()) && s.op() == Op.REQUIRE);
+			return filter != null && filter.uses(key) || keys.contains(key) || key.equals(orderBy) || steps.stream().anyMatch(s -> key.equals(s.key()) && s.op() == Op.REQUIRE);
 		}
 	}
 	static final Set<String> SCOPE = Set.of("tenant_id","region","channel","batch_id");
@@ -39,8 +43,9 @@ final class Preparation {
 		if (p == null) return;
 		if (p.append() == null || p.steps() == null || p.keys() == null || p.steps().size() > 24 || p.append().size() > 3
 			|| p.keys().size() > 6 || new HashSet<>(p.keys()).size() != p.keys().size()
-			|| p.keys().isEmpty() && (p.orderBy() != null || p.steps().isEmpty() && p.append().isEmpty())) throw SalesPlan.invalid();
+			|| p.keys().isEmpty() && (p.orderBy() != null || p.steps().isEmpty() && p.append().isEmpty() && p.filter() == null)) throw SalesPlan.invalid();
 		var fields = d.fields().stream().collect(Collectors.toMap(Field::key,Function.identity()));
+		RowFilters.compile(p.filter(), d.fields(), d.fields().stream().map(Field::key).toList());
 		var editable = new HashSet<>(fields.keySet());
 		editable.removeAll(SCOPE);
 		if (!editable.containsAll(p.keys()) || p.orderBy() != null && (!editable.contains(p.orderBy()) || p.keys().contains(p.orderBy())))

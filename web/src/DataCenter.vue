@@ -6,6 +6,7 @@ import ServiceDesk from './catalog/ServiceDesk.vue'
 import SourceBrowser from './catalog/SourceBrowser.vue'
 import FileIntake from './catalog/FileIntake.vue'
 import SourceIntake from './catalog/SourceIntake.vue'
+import { filterError, describe as describeFilter } from './catalog/filter'
 import PrepareEditor from './catalog/PrepareEditor.vue'
 import {blankPlan, inputFields, modelWithPlan, stepLabel} from './catalog/prepare'
 import CredentialRotation from './catalog/CredentialRotation.vue'
@@ -208,6 +209,7 @@ const rawDraft = computed<Definition>(() => ({
 }))
 const draft=computed(()=>modelWithPlan(rawDraft.value,plan.value))
 const validDraft = computed(() => !!view.value && !!name.value.trim() && selected.value.length > 0 && selected.value.length <= 64
+  && !filterError(plan.value.filter,draft.value.fields)
   && (!relation.value.view || rightKeys.value.some((f) => relatedFields.value[f.key] === relation.value.rightKey)))
 watch(draft, () => { joinPreview.value = undefined }, { deep: true })
 const changes = computed(() => fieldChanges(editing.value?.body.published, draft.value))
@@ -838,6 +840,7 @@ perform(refresh).then(() => {
               <b>数据准备</b>
               <p v-for="a in reviewing.body.draft.preparation.append" :key="a.source+a.view">追加 {{link(a.source)?.name}} / {{a.view}} · {{Object.entries(a.mapping).map(([key,v])=>v+' → '+key).join('、')}}</p>
               <p v-for="(s,i) in reviewing.body.draft.preparation.steps" :key="i">{{i+1}}. {{stepLabel(s)}}</p>
+              <p v-if="reviewing.body.draft.preparation.filter">固定筛选 · {{describeFilter(reviewing.body.draft.preparation.filter, reviewing.body.draft.fields)}}</p>
               <p v-if="reviewing.body.draft.preparation.keys.length">按 {{reviewing.body.draft.preparation.keys.join('、')}} 去重 · 优先 {{reviewing.body.draft.preparation.orderBy || '固定排序'}}</p>
             </section>
             <p v-for="(a,i) in reviewing.body.draft.join?.extra" :key="i">{{a.parent?'维表 '+a.parent:'主表'}} → 维表 {{i+2}} · {{link(a.source)?.name}} / {{a.view}} · {{a.leftKey}} = {{a.rightKey}} <span v-for="p in a.more" :key="p.leftKey">且 {{p.leftKey}} = {{p.rightKey}} </span>· {{joinLabels[a.kind]}}</p>

@@ -861,6 +861,30 @@ def verify_preparation(call, sql, origin):
     counts = preview["counts"]
     assert (counts["input"],counts["appended"],counts["filtered"],counts["duplicates"],counts["output"]) == (7,2,1,2,4), counts
     assert counts["affected"] == [3,2,1,6,6], counts
+    def condition(key, op, *values):
+        return dict(key=key, op=op, values=values)
+    def group(*conditions):
+        return dict(mode="ALL",terms=conditions)
+    fixed = dict(mode="ANY",groups=[group(condition("code","IN","A","B"),condition("pay","BETWEEN","10","20")),
+                                    group(condition("stamp","GE","2026-02-03"),condition("code","STARTS","A"))])
+    filtered = dict(d, name="渠道内结算条件", preparation=dict(prep,filter=fixed))
+    report = manage("previewPreparation",dataset=filtered)
+    assert report["counts"]["groupHits"]==[3,1] and report["counts"]["excluded"]==2
+    assert report["counts"]["output"]==2 and report["counts"]["duplicates"]==2
+    assert sum(float(r["pay"]) for r in report["preview"]["rows"])==42
+    # 筛选必须先于去重，去掉 30 后订单 A 仍需留下 20。
+    bound = dict(mode="ALL",groups=[group(condition("pay","LE","20"))])
+    limited = manage("previewPreparation",dataset=dict(d,preparation=dict(prep,filter=bound)))
+    assert sum(float(r["pay"]) for r in limited["preview"]["rows"])==41
+    for wrong in [condition("pay","CONTAINS","1"), condition("pay","BETWEEN","20","1"), condition("code","EQ"),
+                  condition("channel","EQ","线上"), condition("stamp","GE","2026-02-29"),condition("hidden","NOT_NULL")]:
+        check(dict(prep,filter=dict(mode="ALL",groups=[group(wrong)])),400)
+    check(dict(prep,filter=dict(mode="ANY", groups=[])),400)
+    sub = manage("submit",dataset=filtered)
+    filtered_ref = dict(id=sub["id"],version=1)
+    call("data/publish",dict(action="approve",id=sub["id"],revision=1),"reviewer")
+    assert call("data/profile",filtered_ref,"manager")["rows"]==2
+    assert call("data/accelerate",dict(action="refresh",**filtered_ref),"manager")["rows"]==2
     assert all("E" not in r["pay"] for r in preview["preview"]["rows"])
     assert sum(float(r["pay"]) for r in preview["preview"]["rows"]) == 51
     saved = manage("submit", dataset=d)
@@ -878,11 +902,14 @@ def verify_preparation(call, sql, origin):
     call("data/accelerate",dict(action="savePolicy",revision=0,policy=dict(minutes=0,dateField="stamp",days=1,
          minRows=0,required=[]),**ref),"manager",400)
     grant = dict(subject="USER",member=104,enabled=True,regions=["华东"],channels=["线上"],
-                 metrics=["NET","PAID","REFUND"],dimensions=["REGION","CHANNEL"],datasets=[],modelFields={ident+"@1":["pay"]})
+                 metrics=["NET","PAID","REFUND"],dimensions=["REGION","CHANNEL"],datasets=[],modelFields={ident+"@1":["pay"],sub["id"]+"@1":["pay"]})
     call("data/access",dict(revision=1,policy=grant),"manager")
     try:
         rows=call("data/preview",ref,"member")["rows"]
         assert all(list(r)==["pay"] for r in rows) and len(rows)==3
+        hidden = call("data/preview",filtered_ref,"member")["rows"]
+        assert len(hidden)==2 and all(list(r)==["pay"] for r in hidden) and sum(float(r["pay"]) for r in hidden)==42
+        assert "2026-02-03" not in json.dumps(call("data",sid="member"))
         assert call("explore",query,"member")["total"]["value"]==46
         assert "business_key" not in json.dumps(call("data",sid="member"))
     finally:
@@ -907,6 +934,24 @@ def verify_preparation(call, sql, origin):
         expect(editor.get_by_label("处理结果")).to_have_count(0)
         editor.get_by_role("button",name="预览处理结果").click()
         expect(editor.get_by_label("处理结果")).to_contain_text("去重移除 2 行")
+        editor.get_by_role("button",name="添加固定筛选").click()
+        editor.get_by_label("筛选字段 1-1").select_option("pay")
+        editor.get_by_label("筛选操作 1-1").select_option("BETWEEN")
+        editor.get_by_label("筛选值 1-1-1").fill("10")
+        editor.get_by_label("筛选值 1-1-2").fill("20")
+        editor.get_by_role("button",name="添加筛选组").click()
+        editor.get_by_label("筛选组之间").select_option("ANY")
+        editor.get_by_label("筛选字段 2-1").select_option("stamp")
+        editor.get_by_label("筛选操作 2-1").select_option("GE")
+        editor.get_by_label("筛选值 2-1-1").fill("2026-02-03")
+        editor.get_by_role("button",name="预览处理结果").click()
+        expect(editor.get_by_label("处理结果")).to_contain_text("输出 2 行",timeout=15000)
+        expect(editor.get_by_label("处理结果")).to_contain_text("固定筛选剔除 2 行")
+        editor.get_by_label("处理结果").scroll_into_view_if_needed()
+        page.screenshot(path="target/row-filter.png",animations="disabled")
+        editor.get_by_role("button",name="清空固定筛选").click()
+        expect(editor.get_by_label("处理结果")).to_have_count(0)
+        print("固定筛选双组、日期和数值边界、追加去重顺序、隐藏筛选列、物化、清空及撤权通过")
         browser.close()
     manage("disableSource",id=src["retail"],revision=1)
     call("data/preview",ref,"manager",403)

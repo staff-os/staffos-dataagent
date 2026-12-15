@@ -14,7 +14,7 @@ export function inputFields(d:Definition) {
   })
 }
 export function modelWithPlan(d:Definition,p:Preparation):Definition {
-  if(!p.keys.length&&!p.steps.length&&!p.append.length)return d
+  if(!p.keys.length&&!p.steps.length&&!p.append.length&&!p.filter)return d
   return {...d,preparation:{...p,orderBy:p.keys.length?p.orderBy||undefined:undefined},fields:d.fields.map(f=>{
     const cast=p.steps.find(s=>s.key===f.key&&s.inputType)
     if(!cast)return f

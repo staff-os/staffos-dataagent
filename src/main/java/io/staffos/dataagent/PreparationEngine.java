@@ -24,7 +24,8 @@ import io.staffos.dataagent.Warehouse.Table;
 /** 每个任务使用独立临时库。顺序打开输入，避免多来源同时长期占用连接池。 */
 final class PreparationEngine {
 	private static final Semaphore SLOTS = new Semaphore(2);
-	record Counts(long input, long appended, long changed, long filtered, long duplicates, long output, List<Long> affected) {}
+	record Counts(long input, long appended, long changed, long filtered, long duplicates, long output, List<Long> affected,
+			long excluded, List<Long> groupHits) {}
 	record Completed(Table table, Counts counts) {}
 	record Preview(Datasets.Preview preview, Counts counts) {}
 	private final JdbcTemplate jdbc;
@@ -34,6 +35,7 @@ final class PreparationEngine {
 	private final List<String> keys;
 	private final List<Integer> positions;
 	private final Table table;
+	private final RowFilters filters;
 	private long remaining = 512L * 1024 * 1024;
 	private long input, appended, changed, filtered;
 	private final long[] affected;
@@ -66,6 +68,7 @@ final class PreparationEngine {
 		var all = new LinkedHashSet<>(List.of("tenant_id","region","channel"));
 		model.fields().forEach(f -> all.add(f.key()));
 		this.keys = List.copyOf(all);
+		this.filters = RowFilters.compile(model.preparation().filter(), model.fields(), keys);
 		this.affected = new long[model.preparation().steps().size()];
 		this.positions = model.preparation().steps().stream().map(s -> keys.indexOf(s.key())).toList();
 		this.table = new Table(new NamedParameterJdbcTemplate(jdbc), "prepared_rows", Engine.POSTGRESQL);
@@ -90,7 +93,7 @@ final class PreparationEngine {
 			.map(source::quote).collect(Collectors.joining(","));
 		String query = "SELECT " + cols + " FROM " + source.name() + " WHERE " + ScopedView.scope("") + " LIMIT " + (1_000_001L-input);
 		var insert = "INSERT INTO prepared_rows VALUES (" + String.join(",", java.util.Collections.nCopies(keys.size(),"?")) + ")";
-		source.jdbc().execute(query, ScopedView.parameters(actor), statement -> {
+		QueryControl.execute(source.jdbc(), query, ScopedView.parameters(actor), statement -> {
 			if (source.engine() == Engine.POSTGRESQL || source.engine() == Engine.MYSQL) {
 				statement.getConnection().setAutoCommit(false);
 				statement.setFetchSize(source.engine()==Engine.MYSQL ? Integer.MIN_VALUE : 1000);
@@ -137,6 +140,7 @@ final class PreparationEngine {
 				different = true;
 			}
 		}
+		if (!filters.keep(row)) return false;
 		if (different) changed++;
 		return true;
 	}
@@ -173,6 +177,6 @@ final class PreparationEngine {
 		projection.fields().forEach(f -> visible.add(f.key()));
 		String cols = visible.stream().map(table::quote).collect(Collectors.joining(","));
 		var result = new Table(table.jdbc(),"(SELECT "+cols+" FROM "+from+") cleaned",table.engine());
-		return new Completed(result,new Counts(input,appended,changed,filtered,input-filtered-output,output,java.util.Arrays.stream(affected).boxed().toList()));
+		return new Completed(result,new Counts(input,appended,changed,filtered,input-filtered-output,output,java.util.Arrays.stream(affected).boxed().toList(), filters.rejected(), filters.hits()));
 	}
 }

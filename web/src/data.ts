@@ -7,7 +7,12 @@ export interface Relation { more?:Pair[]; extra?:Arm[]; source?: string; view: s
 export type CleanOp='TRIM'|'LOWER'|'UPPER'|'REPLACE'|'EMPTY_NULL'|'FILL'|'REQUIRE'|'TO_NUMBER'|'TO_DATE'|'ABS'|'ROUND'
 export interface CleanStep {key:string;op:CleanOp; value?:string;replacement?:string;inputType?:string}
 export interface AppendSource {source:string;view:string;mapping:Record<string,string>}
-export interface Preparation {append:AppendSource[];steps:CleanStep[];keys:string[];orderBy?:string}
+export type FilterMode='ALL'|'ANY'
+export type RuleOp='EQ'|'NE'|'GT'|'GE'|'LT'|'LE'|'BETWEEN'|'IN'|'NOT_IN'|'CONTAINS'|'STARTS'|'IS_NULL'|'NOT_NULL'
+export interface RuleTerm {key:string;op:RuleOp;values:string[]}
+export interface RuleGroup {mode:FilterMode;terms:RuleTerm[]}
+export interface RowFilter {mode:FilterMode;groups:RuleGroup[]}
+export interface Preparation {append:AppendSource[];steps:CleanStep[];keys:string[];orderBy?:string;filter?:RowFilter}
 export interface Definition {
   preparation?:Preparation
   name: string; source: string; view: string; fields: Field[]; grain?: string

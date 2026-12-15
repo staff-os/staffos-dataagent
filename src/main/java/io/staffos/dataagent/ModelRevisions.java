@@ -79,7 +79,7 @@ class ModelRevisions {
 		if (!Objects.equals(before.grain(),next.grain())) changes.add("业务粒度变更");
 		if (!before.source().equals(next.source()) || !before.view().equals(next.view())) changes.add("更换来源 · "+before.view()+" → "+next.view());
 		if (!Objects.equals(before.join(),next.join()) || !before.relatedFields().equals(next.relatedFields())) changes.add("关联表、条件或输出映射变更");
-		if (!Objects.equals(before.preparation(),next.preparation())) changes.add("追加、清洗或去重规则变更");
+		if (!Objects.equals(before.preparation(),next.preparation())) changes.add("追加、清洗、筛选或去重规则变更");
 		if (!before.fields().stream().map(Field::key).toList().equals(next.fields().stream().map(Field::key).toList()))
 			changes.add("输出列或顺序变更");
 		var ref=asset.id()+"@"+asset.body().version();

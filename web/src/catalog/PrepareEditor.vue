@@ -3,6 +3,8 @@ import { computed, ref, watch } from 'vue'
 import type { Directory, Definition, Field, Preparation, CleanOp, Preview } from '../data'
 import { api, ApiError } from '../sales'
 import { family } from './catalog'
+import RowFilterEditor from './RowFilterEditor.vue'
+import { filterError } from './filter'
 import { operations,stepLabel } from './prepare'
 const props=defineProps<{directory:Directory;raw:Definition;draft:Definition;valid:boolean}>()
 const plan=defineModel<Preparation>({required:true})
@@ -10,7 +12,7 @@ const emit=defineEmits<{revoked:[]}>()
 const key=ref(''),operation=ref<CleanOp>('TRIM'),value=ref(''),replacement=ref('')
 const source=ref(''),view=ref(''),available=ref<Field[]>([]),map=ref<Record<string,string>>({})
 const error=ref(''),waiting=ref(false)
-type Counts={input:number;appended:number;changed:number;filtered:number;duplicates:number;output:number;affected:number[]}
+type Counts={input:number;appended:number;changed:number;filtered:number;duplicates:number;output:number;affected:number[];excluded:number;groupHits:number[]}
 const result=ref<{preview:Preview;counts:Counts}>()
 const dataFields=computed(()=>props.raw.fields.filter(f=>!['region','channel'].includes(f.key)))
 const current=computed(()=>props.draft.fields.find(f=>f.key===key.value))
@@ -32,7 +34,7 @@ const missing=computed(()=>{
   if(plan.value.append.some(a=>Object.keys(a.mapping).length!==keys.size||Object.keys(a.mapping).some(k=>!keys.has(k))))return '输出已变化，请删除并重新配置追加映射。'
   if(plan.value.steps.some(s=>!keys.has(s.key)))return '步骤引用了未选用的字段，请恢复字段或移除该步骤。'
   if(plan.value.keys.some(k=>!keys.has(k))||plan.value.orderBy&&!keys.has(plan.value.orderBy))return '去重字段不可用，请重新选择。'
-  return ''
+  return filterError(plan.value.filter,props.draft.fields)
 })
 function addStep(){
   const op=operation.value
@@ -87,9 +89,9 @@ async function preview(){
 </script>
 <template>
   <details class="prepare" :open="!!draft.preparation">
-    <summary>数据准备 · 追加 {{plan.append.length}} 张表 · 清洗 {{plan.steps.length}} 步 · {{plan.keys.length?'按 '+plan.keys.length+' 列去重':'保留重复行'}}</summary>
+    <summary>数据准备 · 追加 {{plan.append.length}} 张表 · 清洗 {{plan.steps.length}} 步 · 筛选 {{plan.filter?.groups.length ?? 0}} 组 · {{plan.keys.length?'按 '+plan.keys.length+' 列去重':'保留重复行'}}</summary>
     <fieldset :disabled="waiting">
-      <p>按追加、清洗、去重的顺序执行。每份输入先独立应用租户、区域与渠道权限。</p>
+      <p>按追加、清洗、固定筛选、去重的顺序执行。每份输入先独立应用租户、区域与渠道权限。</p>
       <h4>1　追加行 <small>最多 3 份，按字段映射对齐</small></h4>
       <div v-for="(a,i) in plan.append" :key="a.source+a.view" class="row">
         <div><b>{{name(a.source)}} / {{a.view}}</b><p>{{Object.entries(a.mapping).map(([k,v])=>v+' → '+k).join('、')}}</p></div>
@@ -125,7 +127,9 @@ async function preview(){
         <button :disabled="!current||plan.steps.length>=24||params&&!value" @click="addStep">添加步骤</button>
       </div>
       <p v-if="key">当前类型 {{current?.type}}。日期格式为 YYYY-MM-DD，数字支持正负号及最多 12 位小数。无法转换时终止，空白可先转空值。</p>
-      <h4>3　去重 <small>不选则保留全部，最多 6 个业务键</small></h4>
+      <h4>3　固定筛选</h4>
+      <RowFilterEditor v-model="plan.filter" :fields="draft.fields" :hits="result?.counts.groupHits" />
+      <h4>4　去重 <small>不选则保留全部，最多 6 个业务键</small></h4>
       <div class="keys">
         <label v-for="f in dataFields" :key="f.key"><input type="checkbox" v-model="plan.keys" :value="f.key" :aria-label="'去重键 '+f.key" :disabled="plan.keys.length>=6&&!plan.keys.includes(f.key)"/>{{f.name}}</label>
       </div>
@@ -141,6 +145,7 @@ async function preview(){
     </fieldset>
     <section v-if="result" aria-label="处理结果">
       <b>输入 {{result.counts.input}} 行（含追加 {{result.counts.appended}}） → 输出 {{result.counts.output}} 行</b>
+      <p v-if="plan.filter">固定筛选剔除 {{result.counts.excluded}} 行 · {{result.counts.groupHits.map((n,i)=>'第 '+(i+1)+' 组命中 '+n+' 行').join(' · ')}}</p>
       <p>清洗修改 {{result.counts.changed}} 行 · 过滤 {{result.counts.filtered}} 行 · 去重移除 {{result.counts.duplicates}} 行，最多展示 20 行。</p>
       <div class="table"><table>
         <thead><tr><th v-for="f in result.preview.fields" :key="f.key">{{f.name}}<br/>{{f.type}}</th></tr></thead>
@@ -150,16 +155,16 @@ async function preview(){
   </details>
 </template>
 <style scoped>
-.prepare{border:1px solid var(--border);border-radius:8px;margin:16px 0;color:#17394b;font-size:13px}
+.prepare{border:1px solid var(--border);border-radius:8px;margin:16px 0;color:var(--text);font-size:13px}
 summary{padding:14px;cursor:pointer;font-weight:600;background:#f1f7f6}
 fieldset,section{min-width:0;border:0;margin:0;padding:12px}
-small,p{font-size:13px;color:#526875;line-height:1.6;font-weight:400}
+small,p{font-size:13px;color:var(--muted);line-height:1.6;font-weight:400}
 h4{margin:16px 0 10px;padding-top:12px;border-top:1px solid var(--border)}
 .row,.pick,.keys{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:8px 0}
 .pick select,.pick input{flex:1;min-width:136px}
 .row select{width:48%}
 .row b,.row div{margin-right:auto;overflow-wrap:anywhere}
 .keys label{display:flex;gap:6px;align-items:center;flex-direction:row;margin:4px}
-section{background:#f4f9f8}
+section{background:var(--wash)}
 [role=alert]{color:#a33b04}
 </style>
