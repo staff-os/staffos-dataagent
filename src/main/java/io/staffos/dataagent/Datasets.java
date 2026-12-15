@@ -308,18 +308,35 @@ class Datasets {
 		return marts.key(actor, id, version, d, revisions);
 	}
 
-	Materializations.State accelerate(Actor actor, Materializations.Request command) {
+	String partition(Actor actor, Materializations.Request command) {
 		actor.require("data:read");
 		actor.require("data:accelerate");
 		actor.require("data:preview");
 		var d = published(actor, command.id(), command.version());
 		var key = partition(actor, command.id(), command.version(), d);
+		if (key == null) throw SalesScope.denied();
+		return key;
+	}
+
+	Materializations.State accelerate(Actor actor, Materializations.Request command, String key, RefreshPolicy policy, Runnable authorize) {
+		var d = published(actor, command.id(), command.version());
+		if (!key.equals(partition(actor, command.id(), command.version(), d))) throw Metadata.conflict();
 		long start = System.nanoTime();
-		return marts.manage(key, command.action(), () -> use(actor, d, table ->
-			marts.build(key, d, actor, table, start, () -> {
-				var current = published(actor, command.id(), command.version());
-				if (!key.equals(partition(actor, command.id(), command.version(), current))) throw Metadata.conflict();
-			})));
+		return marts.manage(key, command.action(), () -> {
+			var window = "incremental".equals(command.action()) ? marts.window(key, policy) : null;
+			Function<Table,Materializations.State> build = table ->
+				marts.build(key, d, actor, table, start, window, policy, () -> {
+					authorize.run();
+					if (!key.equals(partition(actor, command))) throw Metadata.conflict();
+				});
+			if (window != null && d.join() != null && d.join().source() != null) {
+				return withJoin(actor.tenant(), d, join -> {
+					checkShape(d, join);
+					return Federation.run(join, ScopedView.parameters(actor), window, ready -> build.apply(ready.table()));
+				});
+			}
+			return use(actor, d, build);
+		});
 	}
 
 	<T> T query(Actor actor, String id, int version, Definition d, boolean sumsOnly, java.util.function.BiFunction<Table,String,T> read) {

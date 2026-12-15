@@ -375,8 +375,9 @@ def verify_file_connection(call, sql):
     assert any(c["leftKey"]=="product_id" and c["rightKey"]=="col_1" and c["hits"]==2 for c in candidate)
     extra = model("编号,厂商\n10,甲\n20,乙")
     link = dict(extra["join"],outputs={"dim_brand":"col_2"})
+    date_col = next(f for f in manage("inspect", id=orders["id"], view="many_orders_v") if f["key"]=="sold_on")
     star = dict(d,view="many_orders_v",name="大批订单",join=dict(d["join"],extra=[link]),
-                fields=d["fields"]+[dict(extra["fields"][1],key="dim_brand",name="厂商")])
+                fields=d["fields"]+[date_col,dict(extra["fields"][1],key="dim_brand",name="厂商")])
     before = time.monotonic()
     sample = manage("previewJoin",dataset=star)
     assert sample["summary"]["resultRows"] == ORDER_ROWS and len(sample["preview"]["rows"])==20
@@ -392,8 +393,8 @@ def verify_file_connection(call, sql):
     started = time.monotonic()
     value = call("explore",combined,"manager")
     live = time.monotonic()-started
-    def accelerate(action,sid="manager",expected=200):
-        return call("data/accelerate",dict(action=action,id=saved["id"],version=1),sid,expected)
+    def accelerate(action,sid="manager",expected=200,**opts):
+        return call("data/accelerate",dict(action=action,id=saved["id"],version=1,**opts),sid,expected)
     accelerate("refresh","analyst",403)
     assert not accelerate("status")["batch"]
     generation = accelerate("refresh")
@@ -410,7 +411,7 @@ def verify_file_connection(call, sql):
     def change_orders(delta):
         sql(f"""CREATE OR REPLACE VIEW many_orders_v AS SELECT 1::bigint tenant_id,
             '华东'::text region,'线上'::text channel,(n+{delta})::integer cents,
-            (10+10*(n%2))::integer product_id FROM generate_series(1,{ORDER_ROWS}) n;""")
+            (10+10*(n%2))::integer product_id, DATE '2026-09-01' + (n%2)::integer AS sold_on FROM generate_series(1,{ORDER_ROWS}) n;""")
     change_orders(1)
     try:
         fresh = call("explore/verify", combined, "manager")
@@ -418,6 +419,30 @@ def verify_file_connection(call, sql):
         assert not fresh["result"]["batch"]
         assert call("explore",combined,"manager")==hot
         print("源数据核对绕开物化快照，检出逐行一分的变化，原快照不变")
+    finally:
+        change_orders(0)
+    config = dict(minutes=15,dateField="sold_on",days=1,minRows=ORDER_ROWS,required=["cents","sold_on"],uniqueField="cents")
+    accelerate("savePolicy",expected=400,policy=dict(config,dateField="cents"),revision=0)
+    accelerate("savePolicy",expected=400,policy=dict(config,required=["tenant_id"]),revision=0)
+    schedule = accelerate("savePolicy",policy=config,revision=0)
+    assert schedule["next"] and schedule["revision"]==1
+    accelerate("savePolicy",expected=409,policy=config,revision=0)
+    accelerate("clear",expected=409)
+    config.update(minutes=0)
+    assert not accelerate("savePolicy",revision=1,policy=config)["next"]
+    # 最新日期恰有一半订单。修改全部金额，窗口外的数据应保留，窗口内重新取数。
+    change_orders(2)
+    try:
+        window = accelerate("incremental",revision=2)
+        assert window["rows"] == ORDER_ROWS and window["loaded"] == ORDER_ROWS//2 and window["fromDate"]=="2026-09-02",window
+        changed = call("explore", combined, "manager")
+        assert changed["total"]["value"] == value["total"]["value"] + ORDER_ROWS
+        # 把奇数改成偶数后与窗口外旧行冲突，不能替换已验证快照。
+        change_orders(1)
+        accelerate("incremental",expected=422,revision=2)
+        assert accelerate("status")["batch"] == window["batch"]
+        assert "重复" in accelerate("settings")["runs"][0]["message"]
+        print("跨源日期增量重读",window["loaded"],"行，窗口外金额保持不变，唯一键失败保留批次")
     finally:
         change_orders(0)
     assert not accelerate("clear")["batch"]
@@ -1223,7 +1248,7 @@ DATAAGENT_DIRECT_TARGETS=POSTGRESQL@warehouse:5432/postgres
             (2,'华东','线上',10,'其他租户'),(2,'华北','线上',99,'跨租户误匹配');
         CREATE VIEW join_products_v AS SELECT * FROM join_products;
         CREATE VIEW many_orders_v AS SELECT 1::bigint tenant_id, '华东'::text region,'线上'::text channel,
-          n::integer cents,(10+10*(n%2))::integer product_id FROM generate_series(1,{ORDER_ROWS}) n;
+          n::integer cents,(10+10*(n%2))::integer product_id, DATE '2026-09-01' + (n%2)::integer AS sold_on FROM generate_series(1,{ORDER_ROWS}) n;
         GRANT SELECT ON sales_batch_v,sales_event_v,orders_v,model_fixture_v,join_sample_v,join_products_v,many_orders_v TO reader;
         """
         )

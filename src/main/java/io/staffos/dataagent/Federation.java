@@ -41,6 +41,10 @@ final class Federation {
 	}
 
 	static <T> T run(ModelJoin source, Map<String, Object> params, Function<Joined,T> read) {
+		return run(source, params, null, read);
+	}
+
+	static <T> T run(ModelJoin source, Map<String, Object> params, Materializations.Window window, Function<Joined,T> read) {
 		if (!SLOTS.tryAcquire()) throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "跨源任务繁忙，请稍后重试");
 		java.nio.file.Path path = null;
 		try {
@@ -50,7 +54,7 @@ final class Federation {
 				var jdbc = new JdbcTemplate(new SingleConnectionDataSource(conn, true));
 				jdbc.setQueryTimeout(40);
 				conn.setAutoCommit(false);
-				return read.apply(assemble(source, jdbc, params));
+				return read.apply(assemble(source, jdbc, params, window));
 			}
 		} catch (SQLException | java.io.IOException e) {
 			throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "跨源计算资源不可用");
@@ -60,7 +64,7 @@ final class Federation {
 		}
 	}
 
-	private static Joined assemble(ModelJoin source, JdbcTemplate jdbc, Map<String,Object> params) {
+	private static Joined assemble(ModelJoin source, JdbcTemplate jdbc, Map<String,Object> params, Materializations.Window window) {
 		var budget = new Budget();
 		var arms = source.arms();
 		var keys = new LinkedHashSet<>(List.of("tenant_id", "region", "channel"));
@@ -99,7 +103,7 @@ final class Federation {
 			keys.add(f.key());
 			projections.add("m." + Engine.POSTGRESQL.quote(f.key()));
 		}
-		var main = budget.copy(jdbc, "model_main", source.main(), keys, params);
+		var main = budget.copy(jdbc, "model_main", source.main(), keys, params, window);
 		var filter = mandatory.isEmpty() ? "" : " WHERE " + String.join(" AND ", mandatory);
 		var plan = "(SELECT " + String.join(",", projections) + links + filter + ") model_rows";
 		return new Joined(new Table(main.jdbc(), plan, main.engine()), () -> {
@@ -116,8 +120,19 @@ final class Federation {
 		private long remaining = 512L * 1024 * 1024;
 
 		Table copy(JdbcTemplate jdbc, String name, Table source, Set<String> keys, Map<String, Object> params) {
+			return copy(jdbc, name, source, keys, params, null);
+		}
+
+		Table copy(JdbcTemplate jdbc, String name, Table source, Set<String> keys, Map<String,Object> params, Materializations.Window window) {
+			String constraint = "";
+			if (window != null) {
+				String column = source.quote(window.field());
+				constraint = " AND (" + column + " >= :refreshStart OR " + column + " IS NULL)";
+				params = new java.util.HashMap<>(params);
+				params.put("refreshStart", java.sql.Date.valueOf(window.from()));
+			}
 			String fields = keys.stream().map(source::quote).collect(Collectors.joining(","));
-			String sql = "SELECT " + fields + " FROM " + source.name() + " WHERE " + ScopedView.scope("") + " LIMIT " + (MAX_ROWS + 1);
+			String sql = "SELECT " + fields + " FROM " + source.name() + " WHERE " + ScopedView.scope("") + constraint + " LIMIT " + (MAX_ROWS + 1);
 			// 目标表采用双引号标识符，避免保留字和大小写歧义。列类型从驱动元数据映射到固定白名单。
 			var target = new Table(new NamedParameterJdbcTemplate(jdbc), name, Engine.POSTGRESQL);
 			source.jdbc().execute(sql, params, statement -> {

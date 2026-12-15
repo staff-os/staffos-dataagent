@@ -180,6 +180,56 @@ class ExplorerTest {
 	}
 
 	@Test
+	void scheduledRefreshRequiresLiveAuthorizationAndCanResume() {
+		var clock = new java.time.Clock() {
+			java.time.Instant now = java.time.Instant.parse("2026-12-09T00:00:00Z");
+			public java.time.ZoneId getZone() { return java.time.ZoneOffset.UTC; }
+			public java.time.Clock withZone(java.time.ZoneId zone) { return java.time.Clock.fixed(now, zone); }
+			public java.time.Instant instant() { return now; }
+		};
+		var editor = actor(31);
+		var codes = new java.util.HashSet<>(editor.codes());
+		codes.addAll(List.of("analytics:data:accelerate", "analytics:data:preview", "analytics:data:profile"));
+		var user = new Actor(editor.scope(), null, codes, List.of(), true);
+		var input = new java.io.ByteArrayInputStream("业务日,金额,备注\n2026-12-07,1,甲\n2026-12-08,3,\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+		var staged = files.stage(user, Warehouse.Engine.CSV, "test.csv", input, 1, "华东", "线上");
+		var src = meta.atomic(() -> datasets.registerFile(user, staged, "自动刷新样本"));
+		@SuppressWarnings("unchecked")
+		var fields = (List<Warehouse.Field>) datasets.manage(user, new Datasets.Command("inspect", src.id(), 0, null, null, FileSources.VIEW));
+		var d = new Datasets.Definition("刷新计划测试", src.id(), FileSources.VIEW, fields, "每天一行");
+		var draft = (Metadata.Asset<?>) meta.atomic(() -> datasets.manage(user, new Datasets.Command("submit", null, 0, null, d, null)));
+		meta.atomic(() -> datasets.review(actor(32), new Datasets.Review("approve", draft.id(), draft.revision(), null)));
+		var plans = new RefreshPlans(meta, datasets, clock);
+		var policy = new RefreshPolicy(5, "col_1", 1, 2, List.of("col_2"), "col_1");
+		var settings = new Materializations.Request("settings", draft.id(), 1, null, null);
+		var valid = new java.util.concurrent.atomic.AtomicBoolean(true);
+		Runnable authorize = () -> { if (!valid.get()) throw SalesScope.denied(); };
+		java.util.function.Supplier<RefreshPlans.Info> get = () -> (RefreshPlans.Info) plans.manage(user, settings, authorize);
+		plans.manage(user, new Materializations.Request("savePolicy", draft.id(), 1, 0, policy), authorize);
+		plans.tick();
+		assertThat(get.get().runs()).isEmpty();
+		clock.now = clock.now.plusSeconds(300);
+		plans.tick();
+		assertThat(get.get().runs().get(0).loaded()).isEqualTo(2);
+		valid.set(false);
+		clock.now = clock.now.plusSeconds(300);
+		plans.tick();
+		valid.set(true);
+		assertThat(get.get().next()).isNull();
+		assertThat(get.get().runs()).hasSize(1);
+		plans.manage(user, new Materializations.Request("resume", draft.id(), 1, 1, null), authorize);
+		clock.now = clock.now.plusSeconds(300);
+		plans.tick();
+		assertThat(get.get().runs().get(0).loaded()).isEqualTo(1);
+		assertThat(get.get().runs().get(0).automatic()).isTrue();
+		var strict = new RefreshPolicy(0, "col_1", 1, 2, List.of("col_3"), null);
+		plans.manage(user, new Materializations.Request("savePolicy", draft.id(), 1, 1, strict), authorize);
+		assertThatThrownBy(() -> plans.manage(user, new Materializations.Request("refresh", draft.id(), 1, 2, null), authorize))
+			.isInstanceOf(RefreshPolicy.Rejected.class);
+		assertThat(get.get().runs().get(0).message()).contains("col_3");
+	}
+
+	@Test
 	void excelImportsSelectedSheetAndRejectsFormula() throws Exception {
 		try (var book = new org.apache.poi.xssf.usermodel.XSSFWorkbook()) {
 			book.createSheet("说明");

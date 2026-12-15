@@ -33,10 +33,14 @@ import tools.jackson.databind.ObjectMapper;
 
 @Component
 class Materializations {
-	record Request(String action, String id, int version) {
+	record Request(String action, String id, int version, Integer revision, RefreshPolicy policy) {
 	}
 
-	record State(String batch, long rows, long buildMillis, Instant expires, long bytes, List<String> indexes, Long summaryRows) {
+	record State(String batch, long rows, long buildMillis, Instant expires, long bytes, List<String> indexes, Long summaryRows,
+			java.time.LocalDate fromDate, Long loaded) {
+	}
+
+	record Window(String field, java.time.LocalDate from, String batch) {
 	}
 
 	private static final long LIFETIME = 3600;
@@ -89,7 +93,7 @@ class Materializations {
 	private State state(JdbcTemplate db, Path path) {
 		try {
 			var state = mapper.readValue(db.queryForObject("SELECT receipt FROM build_info", String.class), State.class);
-			return new State(state.batch(), state.rows(), state.buildMillis(), state.expires(), Files.size(path), state.indexes(), state.summaryRows());
+			return new State(state.batch(), state.rows(), state.buildMillis(), state.expires(), Files.size(path), state.indexes(), state.summaryRows(), state.fromDate(), state.loaded());
 		} catch (IOException e) {
 			throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
 		}
@@ -113,7 +117,7 @@ class Materializations {
 
 	State manage(String key, String action, Supplier<State> build) {
 		if (key == null) throw SalesScope.denied();
-		if ("refresh".equals(action)) {
+		if ("refresh".equals(action) || "incremental".equals(action)) {
 			if (!builder.tryAcquire()) throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS);
 			try {
 				reap();
@@ -128,11 +132,25 @@ class Materializations {
 				if (builder.availablePermits() == 0) throw Metadata.conflict();
 				discard(p);
 			} else if (!"status".equals(action)) throw SalesPlan.invalid();
-			return Files.isRegularFile(p) ? open(p, true, db -> state(db, p)) : new State(null, 0, 0, null, 0, List.of(), null);
+			return Files.isRegularFile(p) ? open(p, true, db -> state(db, p)) : new State(null, 0, 0, null, 0, List.of(), null, null, null);
 		}
 	}
 
-	State build(String key, Definition d, Actor actor, Table source, long start, Runnable verify) {
+	Window window(String key, RefreshPolicy policy) {
+		synchronized (lock(key)) {
+			Path previous = path(key);
+			if (!Files.isRegularFile(previous)) return null;
+			return open(previous, true, db -> {
+				var old = state(db, previous);
+				if (!old.expires().isAfter(Instant.now())) return null;
+				String column = Warehouse.Engine.POSTGRESQL.quote(policy.dateField());
+				var last = db.queryForObject("SELECT MAX(" + column + ") FROM fact_snapshot", java.sql.Date.class);
+				return last == null ? null : new Window(policy.dateField(), last.toLocalDate().minusDays(policy.days() - 1L), old.batch());
+			});
+		}
+	}
+
+	State build(String key, Definition d, Actor actor, Table source, long start, Window window, RefreshPolicy policy, Runnable verify) {
 		var target = path(key);
 		var temporary = path("mart_" + UUID.randomUUID().toString().replace("-", "") + key.substring(5,37));
 		Path work = null;
@@ -142,19 +160,38 @@ class Materializations {
 			if (Files.getFileStore(work).getUsableSpace() < 1024L * 1024 * 1024)
 				throw new ResponseStatusException(HttpStatus.INSUFFICIENT_STORAGE);
 			var prepared = work.resolve("prepared.mv.db");
+			if (window != null) synchronized (lock(key)) {
+				if (!Files.isRegularFile(target)) throw Metadata.conflict();
+				Files.copy(target, prepared);
+			}
 			open(prepared, false, db -> {
+				if (window != null) {
+					var old = state(db, prepared);
+					if (!window.batch().equals(old.batch()) || !old.expires().isAfter(Instant.now())) throw Metadata.conflict();
+					for (int i = 0; i < old.indexes().size(); i++) db.execute("DROP INDEX scan_" + i);
+					db.execute("DROP TABLE IF EXISTS fact_sums");
+					db.execute("DROP TABLE build_info");
+					db.execute("ALTER TABLE fact_snapshot RENAME TO previous_rows");
+				}
 				var keys = new LinkedHashSet<>(List.of("tenant_id","region","channel"));
 				d.fields().forEach(f -> keys.add(f.key()));
-				Table table = new Federation.Budget().copy(db, "fact_snapshot", source, keys, ScopedView.parameters(actor));
+				Table table = new Federation.Budget().copy(db, "fact_snapshot", source, keys, ScopedView.parameters(actor), window);
+				long loaded = db.queryForObject("SELECT COUNT(*) FROM fact_snapshot", Long.class);
+				if (window != null) {
+					// 空日期总是重新读取。窗口以外保留原有行，窗口内删除的数据不会被拼回去。
+					String column = table.quote(window.field());
+					db.update("INSERT INTO fact_snapshot SELECT * FROM previous_rows WHERE " + column + " < ?", java.sql.Date.valueOf(window.from()));
+					db.execute("DROP TABLE previous_rows");
+				}
+				long rows = policy.verify(db, table);
 				var indexes = d.fields().stream().filter(f -> f.role() == Warehouse.Role.TIME || f.role() == Warehouse.Role.DIMENSION)
 					.sorted(java.util.Comparator.comparing(f -> f.role() != Warehouse.Role.TIME)).map(Warehouse.Field::key).limit(4).toList();
 				for (int i = 0; i < indexes.size(); i++)
 					db.execute("CREATE INDEX scan_" + i + " ON fact_snapshot (" + table.quote(indexes.get(i)) + ")");
 				Long summaryRows = aggregate(db, d, table);
 				db.execute("ANALYZE");
-				long rows = db.queryForObject("SELECT COUNT(*) FROM fact_snapshot", Long.class);
 				String batch = "物化 " + Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS) + " · " + UUID.randomUUID().toString().substring(0,8);
-				var state = new State(batch, rows, (System.nanoTime() - start) / 1000000, Instant.now().plusSeconds(LIFETIME), 0, indexes, summaryRows);
+				var state = new State(batch, rows, (System.nanoTime() - start) / 1000000, Instant.now().plusSeconds(LIFETIME), 0, indexes, summaryRows, window == null ? null : window.from(), loaded);
 				db.execute("CREATE TABLE build_info(receipt VARCHAR NOT NULL)");
 				db.update("INSERT INTO build_info VALUES (?)", mapper.writeValueAsString(state));
 				db.execute("COMMIT");

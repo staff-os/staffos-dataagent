@@ -20,13 +20,15 @@ import io.staffos.dataagent.StaffAccess.Policy;
 
 @RestController
 class DataController {
+	private final RefreshPlans plans;
 	private final Metadata meta;
 	private final StaffAccess access;
 	private final Datasets datasets;
 	private final Warehouse warehouse;
 	private final FileSources files;
 
-	DataController(Metadata meta, StaffAccess access, Datasets datasets, Warehouse warehouse, FileSources files) {
+	DataController(Metadata meta, StaffAccess access, Datasets datasets, Warehouse warehouse, FileSources files, RefreshPlans plans) {
+		this.plans = plans;
 		this.meta = meta;
 		this.access = access;
 		this.datasets = datasets;
@@ -114,8 +116,8 @@ class DataController {
 	}
 
 	@PostMapping("/data/accelerate")
-	Materializations.State accelerate(@RequestBody Materializations.Request command, HttpServletRequest request) {
-		return access.checked(request, actor -> datasets.accelerate(actor, command));
+	Object accelerate(@RequestBody Materializations.Request command, HttpServletRequest request) {
+		return access.checked(request, actor -> plans.manage(actor, command, access.recheck(request, actor)));
 	}
 
 	@PostMapping("/data/profile")

@@ -2,6 +2,10 @@ server:
   address: 127.0.0.1
   port: 21120
 spring:
+  task:
+    scheduling:
+      pool:
+        size: 4
   application:
     name: staffos-dataagent
   flyway:
