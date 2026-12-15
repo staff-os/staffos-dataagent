@@ -22,10 +22,10 @@ class Guides {
 		PENDING, PUBLISHED, RETURNED, DISABLED
 	}
 
-	record Guide(Kind kind, String title, String source, String metric, String model, Long org, List<Step> steps, Status status) {
+	record Guide(Kind kind, String title, String source, String metric, String model, Long org, List<Step> steps, Status status, Vocabulary.Article article, String evidence) {
 	}
 
-	record Submit(Kind kind, String title, String source, String metric, String study, Integer revision) {
+	record Submit(Kind kind, String title, String source, String metric, String study, Integer revision, Vocabulary.Article article, String turnId) {
 	}
 
 	record Review(String id, int revision, Status status) {
@@ -42,8 +42,12 @@ class Guides {
 	private final Semantics semantics;
 	private final Studies studies;
 	private final Diagnosis diagnosis;
+	private final Vocabulary vocabulary;
+	private final Dialog dialog;
 
-	Guides(Metadata meta, Explorer explorer, Semantics semantics, Studies studies, Diagnosis diagnosis) {
+	Guides(Metadata meta, Explorer explorer, Semantics semantics, Studies studies, Diagnosis diagnosis, Vocabulary vocabulary, Dialog dialog) {
+		this.vocabulary = vocabulary;
+		this.dialog = dialog;
 		this.meta = meta;
 		this.explorer = explorer;
 		this.semantics = semantics;
@@ -93,8 +97,21 @@ class Guides {
 		}
 		if (input.kind() == Kind.RECOMMEND && a.org() == null) throw SalesPlan.invalid();
 		var spec = semantics.active(a, metric).spec();
+		if (input.kind() != Kind.KNOWLEDGE && (input.article() != null || input.turnId() != null)) throw SalesPlan.invalid();
+		vocabulary.validate(input.article());
+		String evidence = null;
+		if (input.turnId() != null) {
+			var origin = dialog.owned(a, input.turnId());
+			var turn = origin.body();
+			boolean same = metric.equals(turn.query().metric());
+			if (input.article() == null || input.article().terms().isEmpty()
+				|| !spec.dataset().equals(turn.dataset()) || spec.version() != turn.version()
+				|| !Objects.equals(input.revision(), origin.revision())
+				|| !(same ? "正确" : "指标错误").equals(turn.rating())) throw Metadata.conflict();
+			evidence = same ? "来自本人已确认的问数结果" : "来自本人对指标错误的纠正";
+		}
 		var value = new Guide(input.kind(), input.title(), input.source(), metric, spec.dataset() + "@" + spec.version(),
-			input.kind() == Kind.RECOMMEND ? a.org() : null, steps, Status.PENDING);
+			input.kind() == Kind.RECOMMEND ? a.org() : null, steps, Status.PENDING, input.article(), evidence);
 		check(a, value);
 		return meta.save(a, "guide", null, 0, value);
 	}
@@ -108,8 +125,9 @@ class Guides {
 		check(a, g);
 		if (update.status() == null || !(g.status() == Status.PENDING && Set.of(Status.PUBLISHED, Status.RETURNED).contains(update.status())
 			|| g.status() == Status.PUBLISHED && update.status() == Status.DISABLED)) throw Metadata.conflict();
+		if (update.status() == Status.PUBLISHED) vocabulary.verifyUnique(a, g, semantics.library(a).current());
 		return meta.save(a, "guide", item.id(), update.revision(),
-			new Guide(g.kind(), g.title(), g.source(), g.metric(), g.model(), g.org(), g.steps(), update.status()));
+			new Guide(g.kind(), g.title(), g.source(), g.metric(), g.model(), g.org(), g.steps(), update.status(), g.article(), g.evidence()));
 	}
 
 	private Guide approved(Actor a, Launch input) {

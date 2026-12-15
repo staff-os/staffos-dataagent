@@ -518,6 +518,23 @@ def verify_dialog(call):
     assert rated["body"]["rating"] == "正确"
     log = call("dialog", sid="manager")["recent"]
     assert len(log) == 2 and "25000000" not in json.dumps(log)
+    entry=dict(kind="KNOWLEDGE",title="收退款口径",source="财务规则",metric="NET@2",
+               turnId=parent,revision=2,article=dict(terms=["结算贡献额"],explanation="收款扣除入账退款",example="上周结算贡献额按区域拆分"))
+    call("guides/submit",entry,"reviewer",403)
+    call("guides/submit",dict(entry,metric="PAID@1"),"manager",409)
+    lesson=call("guides/submit",entry,"manager")
+    assert not ask("上周结算贡献额按区域拆分")["citation"]
+    approval=dict(id=lesson["id"],revision=1,status="PUBLISHED")
+    call("guides/review",approval,"manager",403)
+    call("guides/review",approval,"reviewer")
+    used=ask("上周结算贡献额按区域拆分")
+    assert used["citation"]["metric"]=="NET@2" and used["citation"]["source"]=="财务规则"
+    assert used["result"]["total"]["value"]==80000000
+    dup=call("guides/submit",entry,"manager")
+    call("guides/review",dict(approval,id=dup["id"]),"reviewer",409)
+    call("guides/review",dict(approval,revision=2,status="DISABLED"),"reviewer")
+    assert not ask("上周结算贡献额按区域拆分")["citation"]
+    print("从用户反馈学习、双人复核、名称冲突、问数知识依据与撤回通过")
     print("问数澄清、上下文继承、个人历史隔离和反馈通过")
 
 

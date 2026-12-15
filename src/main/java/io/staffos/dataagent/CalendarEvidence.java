@@ -78,7 +78,7 @@ class CalendarEvidence {
 		try {
 			var session = new Client();
 			var intro = session.post(1, "initialize",
-				Map.of("protocolVersion", VERSION, "capabilities", Map.of(), "clientInfo", Map.of("name", "DataAgent", "version", "1.9.0")));
+				Map.of("protocolVersion", VERSION, "capabilities", Map.of(), "clientInfo", Map.of("name", "DataAgent", "version", "1.10.0")));
 			if (!VERSION.equals(intro.path("protocolVersion").asString()) || !intro.path("capabilities").has("tools")) throw unavailable();
 			session.post(null, "notifications/initialized", Map.of());
 			var tools = session.post(2, "tools/list", Map.of()).path("tools");

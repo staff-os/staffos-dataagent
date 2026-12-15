@@ -38,10 +38,10 @@ class Dialog {
 	record Feedback(String id, int revision, String rating) {
 	}
 
-	record History(List<Asset<Turn>> recent, boolean rate, boolean model) {
+	record History(List<Asset<Turn>> recent, boolean rate, boolean model, boolean teach) {
 	}
 
-	record Reply(Asset<Turn> turn, String clarify, Explorer.Result result, String chart, List<String> suggestions) {
+	record Reply(Asset<Turn> turn, String clarify, Explorer.Result result, String chart, List<String> suggestions, Vocabulary.Citation citation) {
 	}
 
 	private final Semantics semantics;
@@ -50,8 +50,10 @@ class Dialog {
 	private final DialogModel model;
 	private final QuestionPlanner planner;
 	private final Metadata meta;
+	private final Vocabulary vocabulary;
 
-	Dialog(Semantics semantics, Datasets datasets, Explorer explorer, DialogModel model, QuestionPlanner planner, Metadata meta) {
+	Dialog(Semantics semantics, Datasets datasets, Explorer explorer, DialogModel model, QuestionPlanner planner, Metadata meta, Vocabulary vocabulary) {
+		this.vocabulary = vocabulary;
 		this.semantics = semantics;
 		this.datasets = datasets;
 		this.explorer = explorer;
@@ -80,10 +82,10 @@ class Dialog {
 	History history(Actor a) {
 		var keys = allowed(a);
 		return new History(meta.personal(a, "dialog", Turn.class).stream().filter(t -> visible(a, t, keys)).limit(40).toList(), a.has("run:rate"),
-			planner.enabled());
+			planner.enabled(), a.has("guide:read") && a.has("guide:submit"));
 	}
 
-	private Asset<Turn> owned(Actor a, String id) {
+	Asset<Turn> owned(Actor a, String id) {
 		var asset = meta.require(a.tenant(), "dialog", id, Turn.class);
 		if (!visible(a, asset, allowed(a))) throw SalesScope.denied();
 		return asset;
@@ -136,11 +138,15 @@ class Dialog {
 			for (Release r : metrics.stream().limit(3).toList())
 				suggestions.add((date == null ? "" : "上周") + r.spec().name() + "按" + g + "拆分");
 		}
-		var plan = model.plan(a.scope(), req.question().strip(), previous == null ? null : previous.intent(), options);
-		if (plan == null) return new Reply(null, "请明确指标和时间范围，或选择下方示例。", null, null, suggestions);
+		var match = vocabulary.lookup(a, req.question().strip(), metrics);
+		if (match.ambiguous()) return new Reply(null, "匹配到多个指标，请改用完整指标名称。", null, null, suggestions, null);
+		var plan = model.plan(a.scope(), match.text(), previous == null ? null : previous.intent(), options);
+		if (plan == null) return new Reply(null, "请明确指标和时间范围，或选择下方示例。", null, null, suggestions, null);
 		if (plan.region() != null && !options.regions().contains(plan.region()) || plan.channel() != null && !options.channels().contains(plan.channel()))
 			throw SalesScope.denied();
 		var metric = metrics.stream().filter(r -> r.spec().name().equals(plan.metric())).findFirst().orElseThrow(SalesScope::denied);
+		if (match.citation() != null && !metric.key().equals(match.citation().metric()))
+			return new Reply(null, "模型理解与已复核知识冲突，请明确指标。", null, null, suggestions, null);
 		Field group = plan.group() == null ? null : groups.stream().filter(f -> f.name().equals(plan.group())).findFirst().orElseThrow(SalesScope::denied);
 		LocalDate end = datasets.weekEnd();
 		LocalDate start;
@@ -177,11 +183,12 @@ class Dialog {
 		// 历史只保留结构化口径，避免把用户原文、模型原文或业务结果写入元数据库。
 		var title = metric.spec().name() + (plan.group() == null ? " · 合计" : " · 按" + plan.group())
 			+ (filters.isEmpty() ? "" : " · " + String.join(" / ", filters.values()));
+		if (match.citation() != null && !match.equals(vocabulary.lookup(a, req.question().strip(), metrics))) throw Metadata.conflict();
 		var saved = meta.save(a, "dialog", null, 0,
 			new Turn(req.dataset(), req.version(), req.parent(), title, intent, query, result.batch(), Instant.now(), null));
 		if (!options.regions().isEmpty()) suggestions.add(0, "只看" + options.regions().get(0));
 		if (!options.channels().isEmpty()) suggestions.add(0, "只看" + options.channels().get(0));
 		String chart = group == null ? "NUMBER" : group.role() == Role.TIME ? "LINE" : result.rows().size() > 15 ? "TABLE" : "BAR";
-		return new Reply(saved, null, result, chart, suggestions);
+		return new Reply(saved, null, result, chart, suggestions, match.citation());
 	}
 }

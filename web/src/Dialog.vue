@@ -3,13 +3,19 @@ import { computed, ref } from 'vue'
 import { api, ApiError } from './sales'
 import { fmt, ops, type Result, type Query, type Library } from './metrics'
 import type { Directory, Asset } from './data'
+import Lesson from './catalog/Lesson.vue'
 import MetricResult from './MetricResult.vue'
 import Visual from './Visual.vue'
 
-const props = defineProps<{ studies: boolean; channels: string[]; origin?:string; seed?: Pick<Result, 'batch' | 'query'> }>()
+const props = defineProps<{
+  studies: boolean
+  channels: string[]
+  origin?: string
+  seed?: Pick<Result, 'batch' | 'query'>
+}>()
 const context = ref(props.seed)
-const origin=ref(props.origin)
-const emit = defineEmits<{ study: [plan: Query,batch?:string|null,parent?:string] }>()
+const origin = ref(props.origin)
+const emit = defineEmits<{ study: [plan: Query, batch?: string | null, parent?: string] }>()
 interface Turn {
   parent?: string | null
   dataset: string
@@ -22,10 +28,20 @@ interface Turn {
 }
 interface History {
   recent: Asset<Turn>[]
+  teach: boolean
   rate: boolean
   model: boolean
 }
+const lastQuestion = ref('')
 interface Reply {
+  citation?: {
+    title: string
+    source: string
+    metric: string
+    revision: number
+    explanation: string
+    example?: string
+  }
   turn: Asset<Turn> | null
   clarify: string | null
   result: Result | null
@@ -43,14 +59,14 @@ const reply = ref<Reply>()
 const result = computed(() => reply.value?.result)
 const groupLabel = computed(
   () =>
-    result.value?.query.groups
-      .map((g) => active.value?.fields.find((f) => f.key === g)?.name ?? g)
-      .join(' / ') || '合计',
+    result.value?.query.groups.map((g) => active.value?.fields.find((f) => f.key === g)?.name ?? g).join(' / ') ||
+    '合计',
 )
 const parent = ref<Asset<Turn>>()
-const available = computed(
-  () => Object.entries(data.value?.modelDefinitions ?? {}).filter(([ref]) =>
-    library.value?.current.some((r) => r.spec.dataset + '@' + r.spec.version === ref)),
+const available = computed(() =>
+  Object.entries(data.value?.modelDefinitions ?? {}).filter(([ref]) =>
+    library.value?.current.some((r) => r.spec.dataset + '@' + r.spec.version === ref),
+  ),
 )
 const active = computed(() => available.value.find(([ref]) => ref === dataset.value)?.[1])
 const hints = computed(() => {
@@ -87,7 +103,7 @@ const trail = computed(() => {
 })
 const chart = ref('BAR')
 function reset(item?: Asset<Turn>) {
-  origin.value=undefined
+  origin.value = undefined
   context.value = undefined
   if (item) dataset.value = item.body.dataset + '@' + item.body.version
   parent.value = item
@@ -134,8 +150,9 @@ function load() {
       context.value = undefined
       throw new ApiError(409)
     }
-    dataset.value = origin ? origin.spec.dataset + '@' + origin.spec.version
-      : available.value.find(([ref]) => ref === 'sales@1')?.[0] ?? available.value[0]?.[0] ?? ''
+    dataset.value = origin
+      ? origin.spec.dataset + '@' + origin.spec.version
+      : (available.value.find(([ref]) => ref === 'sales@1')?.[0] ?? available.value[0]?.[0] ?? '')
   })
 }
 function ask(text: string) {
@@ -151,6 +168,7 @@ function ask(text: string) {
   perform(async () => {
     reply.value = undefined
     const answer = await api<Reply>('dialog/ask', input)
+    lastQuestion.value = input.question
     chart.value = answer.chart
     reply.value = answer
     if (answer.turn) {
@@ -187,7 +205,9 @@ load()
       </div>
       <div class="controls">
         <select aria-label="问数数据集" v-model="dataset" :disabled="busy" @change="reset()">
-          <option v-for="[ref, def] in available" :key="ref" :value="ref">{{ def.name }} · v{{ ref.split('@').at(-1) }}</option>
+          <option v-for="[ref, def] in available" :key="ref" :value="ref">
+            {{ def.name }} · v{{ ref.split('@').at(-1) }}
+          </option>
         </select>
         <button :disabled="busy" @click="reset()">新建对话</button>
       </div>
@@ -263,8 +283,15 @@ load()
           </button>
         </div>
         <Visual v-if="['BAR', 'LINE'].includes(chart) && result.rows.length" :result="result" :kind="chart" />
-        <button v-if="studies" class="primary" @click="emit('study', result.query,result.batch,origin)">进入深度分析</button>
+        <button v-if="studies" class="primary" @click="emit('study', result.query, result.batch, origin)">
+          进入深度分析
+        </button>
         <MetricResult :result="result" />
+        <details v-if="reply?.citation" class="cite" open>
+          <summary>知识依据 · {{ reply.citation.title }} · {{ reply.citation.metric }}</summary>
+          <p>{{ reply.citation.explanation }}</p>
+          <small>来源 {{ reply.citation.source }} · 修订 {{ reply.citation.revision }}</small>
+        </details>
         <div v-if="history?.rate" class="hints">
           结果反馈
           <button
@@ -277,6 +304,16 @@ load()
             {{ r }}
           </button>
         </div>
+        <Lesson
+          v-if="history?.teach && library && parent && ['正确', '指标错误'].includes(parent.body.rating ?? '')"
+          :key="parent.id + parent.revision"
+          :id="parent.id"
+          :revision="parent.revision"
+          :metric="result.query.metric"
+          :correct="parent.body.rating === '正确'"
+          :question="lastQuestion"
+          :library="library"
+        />
       </section>
       <details v-if="history?.recent.length" class="sheet askbox">
         <summary>我的问数历史（{{ history.recent.length }}）</summary>
