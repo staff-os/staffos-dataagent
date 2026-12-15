@@ -3,8 +3,6 @@ package io.staffos.dataagent;
 import java.util.function.Function;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
-import org.springframework.http.ResponseEntity;
-import org.springframework.dao.DataAccessException;
 import org.springframework.web.bind.annotation.*;
 import io.staffos.dataagent.StaffAccess.Actor;
 
@@ -89,10 +87,5 @@ class MetricController {
 	@PostMapping("/explore")
 	Explorer.Result run(@RequestBody Explorer.Query query, HttpServletRequest request) {
 		return access.checked(request, actor -> explorer.run(actor, query));
-	}
-
-	@ExceptionHandler(DataAccessException.class)
-	ResponseEntity<Void> unavailable() {
-		return ResponseEntity.status(503).build();
 	}
 }

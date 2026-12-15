@@ -1929,6 +1929,9 @@ DATAAGENT_DIRECT_TARGETS=POSTGRESQL@warehouse:5432/postgres
             return benchmark(origin, sql)
         call = verify(origin)
         from version_checks import verify_versions
+        if "--ledger-capacity" in sys.argv:
+            from ledger_checks import verify_ledger_capacity
+            return verify_ledger_capacity(call, origin, sql)
         if "--metric-versions" in sys.argv:
             return verify_versions(call, origin)
         if "--recovery" in sys.argv:

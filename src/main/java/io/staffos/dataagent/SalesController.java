@@ -8,7 +8,6 @@ import jakarta.servlet.http.HttpServletResponse;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -118,7 +117,7 @@ class SalesController {
 		return result;
 	}
 
-	@ExceptionHandler({ DataAccessException.class, ArithmeticException.class })
+	@ExceptionHandler(ArithmeticException.class)
 	ResponseEntity<Void> unavailable() {
 		return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).build();
 	}

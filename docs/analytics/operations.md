@@ -5,9 +5,9 @@
 交付包面向 Linux amd64 和支持 !reset 的 Docker Compose。压缩包外的 .sha256 文件校验整个包，解压目录中的 SHA256SUMS 校验每一项。仅在受信任的构建机运行打包脚本。部署包中不含用户配置、凭据或业务数据。
 
 ```sh
-sha256sum -c StaffOS-DataAgent-1.37.0-linux-amd64.tar.gz.sha256
-tar -xzf StaffOS-DataAgent-1.37.0-linux-amd64.tar.gz
-cd StaffOS-DataAgent-1.37.0-linux-amd64
+sha256sum -c StaffOS-DataAgent-1.38.0-linux-amd64.tar.gz.sha256
+tar -xzf StaffOS-DataAgent-1.38.0-linux-amd64.tar.gz
+cd StaffOS-DataAgent-1.38.0-linux-amd64
 sha256sum -c SHA256SUMS
 docker load -i images.tar
 docker compose -f compose.yaml -f deploy/offline.yaml config --quiet
@@ -49,7 +49,7 @@ bash deploy/verify-restore.sh "$bundle"
 不带 `--with-files` 的旧式 `bash deploy/backup.sh /受控备份目录` 只产生元数据库备份和校验值，缺少上传库，不能单独完整恢复含文件连接的部署。
 
 ```sh
-export RESTORE_IMAGE=staffos-dataagent-postgres:1.37.0
+export RESTORE_IMAGE=staffos-dataagent-postgres:1.38.0
 bash deploy/verify-restore.sh /受控备份目录/dataagent-时间戳.dump
 ```
 
@@ -98,6 +98,17 @@ docker compose exec -T analytics-api sh -c 'test -r /run/staffos-access/entitlem
 适配器只按初始化名单查询 IAM 上下文，上限 512 个身份、并发 6 个。使用独立输出目录和 0640 文件原子替换。只存租户、人员和主组织编号、管理与发布资格、核验和到期时间、随机授权标记。目录不可对外发布。同步耗时与失败会占用 75 秒有效期，部署前实测整轮延迟，保持时钟同步。更新以单文件挂载的策略、脚本或平台凭据时重建对应容器并检查健康状态。不要把授权结果备份回滚成较早版本。
 
 在工作台核实授权时间和独立复核资格。同步不可用时检查平台网络、时间、挂载组权限和适配器健康状态，日志只记录故障类别。授权过期时服务任务拒绝取数，个人会话与常规直查另行校验。处理恢复按[告警处置](data-center.md#调度撤权与告警处置)重新申请。回退到未校验动态授权的旧版前先撤销全部服务任务。验证用例见 `python3 tests/test_iam_projection.py` 和 `tests/integration.py --rollup --timer`。
+
+## 账本连接与批次复核
+
+从「数据治理 → 运行管理」展开「账本连接与批次复核」。数据是当前 API 实例启动以来的汇总，只有具备运行管理权限的管理员可以查看。各租户共用进程计数，不包含人员、连接地址、批次号和业务值。
+
+- 内置账本连接池上限 6。明细和周报聚合在借连接前先排队，同时最多 4 个，等待上限 8 秒。单独保留结构和批次检查的处理余量。外部连接池的限制见下节。
+- 结构按租户合并，完整批次号按租户和周末边界合并。排队等待上限 4 秒。只有读取开始前一起等候的检查可以共用同一次数据库读取。已开始或已完成的读取不接收后来者，查询结束后的复核仍重新读库。用户授权标记和业务结果单独计算。
+- 观察请求数、实际读库数、合并次数、排队人数和超时数。出错的读取不会变成正常结果。计数中「读库失败」也包含数据批次不完整等主动拒绝。「接口捕获数据库异常」汇总各接口未在业务层处理的数据库异常。二者统计口径不同，不可相加。
+- 连接不足或数据库异常时不返回部分结果。未单独处理的 JDBC 异常由统一入口返回 503 和 `Retry-After: 2`。先核实读库账号、连接和慢查询，再重试读取。写入遇到通信故障时先刷新作品或修订，不要自动重放。批次不完整仍按 409 处理。
+
+用 `python tests/integration.py --ledger-capacity` 在本机临时 PostgreSQL 验证慢批次、不同身份、撤回视图读取和恢复，严禁把故障注入指向共享服务。`python tests/benchmark.py 1800` 即使有 HTTP 失败也会尝试核验 100 个业务值，单独保存失败数、数值核对数、连接和结果缓存统计，任一失败整体退出非零。
 
 ## 外部连接池排队
 

@@ -9,9 +9,6 @@ import java.io.IOException;
 
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
-import org.springframework.dao.DataAccessException;
-import org.springframework.http.HttpStatus;
-import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.multipart.MultipartHttpServletRequest;
@@ -254,10 +251,5 @@ class DataController {
 
 	private void confirm(HttpServletRequest request, Actor actor) {
 		if (!Objects.equals(actor, access.actor(request))) throw SalesScope.denied();
-	}
-
-	@ExceptionHandler(DataAccessException.class)
-	ResponseEntity<Void> unavailable() {
-		return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).build();
 	}
 }

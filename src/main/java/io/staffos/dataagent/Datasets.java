@@ -118,6 +118,7 @@ class Datasets {
 
 	private final SourceWatch watch;
 	private final ServiceIdentity serviceIdentity;
+	private final LedgerCapacity capacity;
 	private final Metadata meta;
 	private final Warehouse warehouse;
 	private final Materializations marts;
@@ -135,7 +136,8 @@ class Datasets {
 			: java.time.LocalDate.now(clock).with(java.time.temporal.TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY));
 	}
 
-	Datasets(Metadata meta, Warehouse warehouse, java.time.Clock clock, DataSettings.Settings config, FileSources files, DirectConnections direct, Materializations marts, SourceWatch watch, ServiceIdentity serviceIdentity) {
+	Datasets(Metadata meta, Warehouse warehouse, java.time.Clock clock, DataSettings.Settings config, FileSources files, DirectConnections direct, Materializations marts, SourceWatch watch, ServiceIdentity serviceIdentity, LedgerCapacity capacity) {
+		this.capacity = capacity;
 		this.serviceIdentity = serviceIdentity;
 		this.watch = watch;
 		this.marts = marts;
@@ -176,7 +178,7 @@ class Datasets {
 	}
 
 	Definition sales(long tenant) {
-		return new Definition("销售入账流水", "ledger", "sales_event_v", fields(tenant, "ledger", "sales_event_v"), "一行是一笔入账事件");
+		return new Definition("销售入账流水", "ledger", "sales_event_v", capacity.fields(tenant, () -> fields(tenant, "ledger", "sales_event_v")), "一行是一笔入账事件");
 	}
 
 	boolean editor(Actor actor) {
@@ -409,10 +411,9 @@ class Datasets {
 		Source source = source(tenant, definition.source());
 		if (source.disabled()) throw SalesScope.denied();
 		return warehouse.use(tenant, source.binding(), definition.view(), table -> {
-			if (!"ledger".equals(source.binding())) {
-				var types = table.fields().stream().collect(Collectors.toMap(Field::key, Field::type));
-				if (definition.fields().stream().anyMatch(f -> !f.type().equals(types.get(f.key())))) throw Metadata.conflict();
-			}
+			if ("ledger".equals(source.binding())) return capacity.query(() -> action.apply(table));
+			var types = table.fields().stream().collect(Collectors.toMap(Field::key, Field::type));
+			if (definition.fields().stream().anyMatch(f -> !f.type().equals(types.get(f.key())))) throw Metadata.conflict();
 			return action.apply(table);
 		});
 	}

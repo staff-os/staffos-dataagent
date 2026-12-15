@@ -12,9 +12,11 @@ class OperationsController {
 	private final Models models;
 	private final OpsLog log;
 	private final ResultCache cache;
+	private final LedgerCapacity capacity;
 	private final Metadata meta;
 
-	OperationsController(Jobs jobs, StaffAccess access, Models models, OpsLog log, ResultCache cache, Metadata meta) {
+	OperationsController(Jobs jobs, StaffAccess access, Models models, OpsLog log, ResultCache cache, Metadata meta, LedgerCapacity capacity) {
+		this.capacity = capacity;
 		this.jobs = jobs;
 		this.access = access;
 		this.models = models;
@@ -33,7 +35,7 @@ class OperationsController {
 		return access.checked(request, actor -> {
 			actor.manage("ops:read");
 			return Map.of("models", models.directory(actor), "events", log.recent(actor.tenant()), "totals", log.totals(actor.tenant()),
-				"queue", jobs.stats(), "cache", cache.stats());
+				"queue", jobs.stats(), "cache", cache.stats(), "ledger", capacity.stats());
 		});
 	}
 

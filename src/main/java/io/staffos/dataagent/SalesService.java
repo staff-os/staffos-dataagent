@@ -43,11 +43,13 @@ class SalesService {
 		""";
 
 	private final NamedParameterJdbcTemplate jdbc;
+	private final LedgerCapacity capacity;
 	private final Datasets datasets;
 	private final ObjectMapper mapper;
 	private final byte[] secret = new byte[32];
 
-	SalesService(NamedParameterJdbcTemplate jdbc, Datasets datasets, ObjectMapper mapper) {
+	SalesService(NamedParameterJdbcTemplate jdbc, Datasets datasets, ObjectMapper mapper, LedgerCapacity capacity) {
+		this.capacity = capacity;
 		this.jdbc = jdbc;
 		this.datasets = datasets;
 		this.mapper = mapper;
@@ -76,9 +78,14 @@ class SalesService {
 
 	Snapshot snapshot(SalesScope scope) {
 		LocalDate end = datasets.weekEnd();
-		var ids = jdbc.queryForList(BATCH, Map.of("tenant", scope.tenantId(), "start", end.minusWeeks(2), "end", end), String.class);
-		if (ids.size() != 1 || ids.get(0) == null || ids.get(0).isBlank()) throw new ResponseStatusException(HttpStatus.CONFLICT, "DATA_NOT_READY");
-		return new Snapshot(ids.get(0), context(scope), end.minusWeeks(2), end.minusWeeks(1), end);
+		// 只合并同租户、同周期的批次号查询。授权标记始终按调用者单独签发。
+		long tenant = scope.tenantId();
+		var batch = capacity.complete(tenant,end,() -> {
+			var ids = jdbc.queryForList(BATCH,Map.of("tenant",tenant,"start",end.minusWeeks(2),"end",end),String.class);
+			if (ids.size()!=1 || ids.get(0)==null || ids.get(0).isBlank()) throw new ResponseStatusException(HttpStatus.CONFLICT,"DATA_NOT_READY");
+			return ids.get(0);
+		});
+		return new Snapshot(batch, context(scope), end.minusWeeks(2), end.minusWeeks(1), end);
 	}
 
 	Analysis query(SalesScope scope, SalesPlan plan, Snapshot batch) {

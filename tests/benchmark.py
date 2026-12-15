@@ -106,9 +106,20 @@ def benchmark(origin, sql, seconds, rollup, output):
             output.write_text(json.dumps(summary(), indent=2), encoding="utf8")
         for f in futures:
             f.result()
-    print(summary())
-    assert not errors and len(stats) == 6
-    verify(origin)
+    report = summary()
+    print(report)
+    # 保留错误计数并继续检查业务数值，性能异常和金额差异分别判定。
+    request = Request(origin + "/api/analytics/operations", headers={
+        "Origin":origin, "Cookie":"STAFFOS_SID=manager", "X-Analytics-Request":"1",
+    })
+    with urlopen(request,timeout=20) as response:
+        counters = json.load(response)
+        report["ledger"] = counters.get("ledger")
+        report["cache"] = counters["cache"]
+    output.write_text(json.dumps(report,indent=2),encoding="utf8")
+    report["verified"] = verify(origin)
+    output.write_text(json.dumps(report,indent=2),encoding="utf8")
+    assert not errors and len(stats) == 6 and report["verified"] == 100
 
 
 if __name__ == "__main__":

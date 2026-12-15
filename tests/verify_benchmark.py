@@ -85,6 +85,7 @@ def verify(origin):
             checked += 1
     assert checked == 100
     print("百万行两期、各分组和总计核对通过", checked)
+    return checked
 
 
 if __name__ == "__main__":

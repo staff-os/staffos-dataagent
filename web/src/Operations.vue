@@ -15,7 +15,15 @@ interface Event {
   units: number
   recordedAt: string
 }
+const healthChecks = { schema: '销售视图结构', batch: '完整账本批次' } as const
+interface Check {
+  requested: number; reads: number; joined: number; timedOut: number; failures: number; waiting: number
+}
 interface Operations {
+  ledger?: {
+    schema: Check; batch: Check; limit: number; active: number; peak: number; waiting: number
+    timedOut: number; unavailable: number
+  }
   models: { revision: number; current: Model; available: string[]; prompts: string[]; manage: boolean }
   events: Event[]
   totals: { events: number; calls: number; errors: number; slow: number; tokens: number }
@@ -133,6 +141,18 @@ load()
         </div>
         <p>可选模型由服务器登记。严格版遇到条件不明确时优先澄清。</p>
       </section>
+      <details v-if="info.ledger" class="sheet ledger">
+        <summary>账本连接与批次复核 · 正在读数 {{ info.ledger.active }} / {{ info.ledger.limit }} · 等待 {{ info.ledger.waiting }}</summary>
+        <p>单实例自启动累计。明细读取峰值 {{ info.ledger.peak }}，排队超时 {{ info.ledger.timedOut }} 次，接口捕获数据库异常 {{ info.ledger.unavailable }} 次。</p>
+        <div class="checks">
+          <section v-for="(label, kind) in healthChecks" :key="kind">
+            <b>{{ label }}</b>
+            <p>请求 {{ info.ledger[kind].requested }} 次 · 读库 {{ info.ledger[kind].reads }} 次 · 合并 {{ info.ledger[kind].joined }} 次</p>
+            <p>当前排队 {{ info.ledger[kind].waiting }} 人 · 等待超时 {{ info.ledger[kind].timedOut }} 次 · 读库失败 {{ info.ledger[kind].failures }} 次</p>
+          </section>
+        </div>
+        <p>只合并同一租户尚未开始的相同检查。业务结果和权限按账号隔离。持续排队时请检查慢查询和数据库负载。</p>
+      </details>
       <div class="line">
         <h2>最近 80 条事件</h2>
         <div class="controls">
@@ -198,6 +218,11 @@ load()
     overflow-wrap: anywhere;
   }
 }
+.ledger { padding: 14px 18px; font-size: 14px; margin-bottom: 24px; }
+.ledger summary { cursor: pointer; font-weight: 600; }
+.ledger .checks { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,320px),1fr)); gap: 12px; }
+.ledger section { padding: 12px; background: var(--wash); border-radius: 6px; }
+.ledger p { margin: 8px 0; line-height: 1.6; }
 .numbers {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(176px, 1fr));

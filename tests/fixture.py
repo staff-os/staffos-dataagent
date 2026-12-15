@@ -21,9 +21,14 @@ class Fixture(BaseHTTPRequestHandler):
     revoked = False
     staff_active = True
 
-    def send_body(self, code, body, mime="application/json"):
+    def send_body(self, code, body, mime="application/json", response=None):
         self.send_response(code)
         self.send_header("Content-Type", mime)
+        if response is not None:
+            for key in ("Cache-Control", "Retry-After"):
+                value = response.getheader(key)
+                if value is not None:
+                    self.send_header(key, value)
         self.end_headers()
         self.wfile.write(body)
 
@@ -201,7 +206,7 @@ class Fixture(BaseHTTPRequestHandler):
         )
         upstream.request(self.command, "/" + self.path.split("/", 3)[3], body, headers)
         response = upstream.getresponse()
-        self.send_body(response.status, response.read(), response.getheader("Content-Type", "application/json"))
+        self.send_body(response.status, response.read(), response.getheader("Content-Type", "application/json"), response)
         upstream.close()
 
     do_GET = do_POST = handle_api
