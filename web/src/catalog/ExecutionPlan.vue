@@ -121,22 +121,22 @@ async function run(){
 </template>
 
 <style scoped>
-.scan-plan{border-block:1px solid #e0e6ed;margin:14px 0;padding:14px 0;color:#253a4a;font-size:14px}
+.scan-plan{border-block:1px solid var(--border);margin:14px 0;padding:14px 0;color:var(--text);font-size:14px}
 summary{font-weight:600;cursor:pointer}
-p,small{line-height:1.65;color:#526475}
+p,small{line-height:1.65;color:var(--muted)}
 fieldset{border:0;padding:0;margin:0;min-width:0}
 .inputs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(165px,100%),1fr));gap:10px}
 .inputs label{display:grid;gap:5px;font-size:13px;margin-bottom:10px;min-width:0}
 input,select{min-width:0;width:100%}
 .columns{margin:6px 0 14px}
-.columns summary{color:#266e70;font-size:13px}
+.columns summary{color:var(--accent);font-size:13px}
 .picks,.scan-summary{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 .picks label{display:flex;gap:6px;align-items:center}
 .picks input{width:16px;height:16px}
 .scan-plan>p{margin:9px 0 14px}
 .measured>p{margin:9px 0}
-.scan-summary{padding:12px 14px;background:#ecf6f3;border-left:3px solid #297867;margin-top:15px}
-.strategy{color:#175e56;font-size:15px;font-weight:650;margin-right:auto}
+.scan-summary{padding:12px 14px;background:var(--wash);border-left:3px solid #297867;margin-top:15px}
+.strategy{color:var(--accent);font-size:15px;font-weight:650;margin-right:auto}
 .scan-summary b{font-size:16px;font-variant-numeric:tabular-nums}
 .grid-wrap td,.grid-wrap th{padding:8px}
 @media(max-width:620px){.scan-summary{align-items:flex-start;flex-direction:column;gap:6px}}
@@ -144,7 +144,7 @@ input,select{min-width:0;width:100%}
 table{width:100%;min-width:510px;font-size:13px;font-variant-numeric:tabular-nums}
 td,th{text-align:right;padding:9px 8px}
 td:first-child,th:first-child{text-align:left;overflow-wrap:anywhere;max-width:240px}
-.bar{background:linear-gradient(#dceee9,#dceee9) no-repeat;padding:4px;min-width:86px}
+.bar{background:linear-gradient(var(--active),var(--active)) no-repeat;padding:4px;min-width:86px}
 small{display:block;padding-top:8px}
 [role=alert]{color:#963020}
 </style>

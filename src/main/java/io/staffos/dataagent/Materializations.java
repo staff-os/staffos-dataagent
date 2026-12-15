@@ -40,19 +40,21 @@ class Materializations {
 	}
 
 	record State(String batch, long rows, long buildMillis, Instant expires, long bytes, List<String> indexes, Long summaryRows,
-			java.time.LocalDate fromDate, Long loaded) {
+			java.time.LocalDate fromDate, Long loaded, QualityReport quality) {
 	}
 
 	record Window(String field, java.time.LocalDate from, String batch) {
 	}
 
 	private static final long LIFETIME = 3600;
+	private final java.time.Clock clock;
 	private final ObjectMapper mapper;
 	private final FileSources files;
 	private final Semaphore builder = new Semaphore(1);
 	private final Object[] locks = new Object[64];
 
-	Materializations(FileSources files, ObjectMapper mapper) {
+	Materializations(FileSources files, ObjectMapper mapper, java.time.Clock clock) {
+		this.clock = clock;
 		this.files = files;
 		this.mapper = mapper;
 		java.util.Arrays.setAll(locks, i -> new Object());
@@ -96,7 +98,7 @@ class Materializations {
 	private State state(JdbcTemplate db, Path path) {
 		try {
 			var state = mapper.readValue(db.queryForObject("SELECT receipt FROM build_info", String.class), State.class);
-			return new State(state.batch(), state.rows(), state.buildMillis(), state.expires(), Files.size(path), state.indexes(), state.summaryRows(), state.fromDate(), state.loaded());
+			return new State(state.batch(), state.rows(), state.buildMillis(), state.expires(), Files.size(path), state.indexes(), state.summaryRows(), state.fromDate(), state.loaded(), state.quality());
 		} catch (IOException e) {
 			throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
 		}
@@ -120,7 +122,7 @@ class Materializations {
 
 	State manage(String key, String action, Supplier<State> build) {
 		if (key == null) throw SalesScope.denied();
-		if ("refresh".equals(action) || "incremental".equals(action)) {
+		if ("refresh".equals(action) || "incremental".equals(action) || "checkQuality".equals(action)) {
 			if (!builder.tryAcquire()) throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS);
 			try {
 				reap();
@@ -135,7 +137,7 @@ class Materializations {
 				if (builder.availablePermits() == 0) throw Metadata.conflict();
 				discard(p);
 			} else if (!"status".equals(action)) throw SalesPlan.invalid();
-			return Files.isRegularFile(p) ? open(p, true, db -> state(db, p)) : new State(null, 0, 0, null, 0, List.of(), null, null, null);
+			return Files.isRegularFile(p) ? open(p, true, db -> state(db, p)) : new State(null, 0, 0, null, 0, List.of(), null, null, null, null);
 		}
 	}
 
@@ -153,8 +155,29 @@ class Materializations {
 		}
 	}
 
-	State build(String key, Definition d, Actor actor, Table source, long start, Window window, RefreshPolicy policy, Runnable verify) {
+	// 首次为既有快照增加合计规则时，从受控旧表补算同口径基线。
+	// 快照到期或被清除后沿用最后一次成功的汇总，不能用失败批次覆盖。
+	private QualityReport.Basis baseline(String key, RefreshPolicy policy, QualityReport.Basis accepted) {
+		var rules = policy.quality();
+		if (rules==null || rules.maxRowChange()==null && rules.drift()==null) return null;
+		synchronized (lock(key)) {
+			var p = path(key);
+			if (!Files.isRegularFile(p)) return accepted;
+			return open(p,true,db -> {
+				var state = state(db,p);
+				String field = rules.drift()==null ? null : rules.drift().field();
+				if (accepted!=null && state.batch().equals(accepted.batch()) && java.util.Objects.equals(field,accepted.field()))
+					return accepted;
+				var total = field==null ? null : QualityReport.sum(db,Warehouse.Engine.POSTGRESQL.quote(field));
+				return new QualityReport.Basis(state.batch(),state.rows(),field,total);
+			});
+		}
+	}
+
+	State build(String key, Definition d, Actor actor, Table source, long start, Window window, RefreshPolicy policy,
+			QualityReport.Basis accepted, boolean trial, Runnable verify) {
 		var target = path(key);
+		var prior = baseline(key,policy,accepted);
 		var temporary = path("mart_" + UUID.randomUUID().toString().replace("-", "") + key.substring(5,37));
 		Path work = null;
 		try {
@@ -167,7 +190,7 @@ class Materializations {
 				if (!Files.isRegularFile(target)) throw Metadata.conflict();
 				Files.copy(target, prepared);
 			}
-			open(prepared, false, db -> {
+			var candidate = open(prepared, false, db -> {
 				if (window != null) {
 					var old = state(db, prepared);
 					if (!window.batch().equals(old.batch()) || !old.expires().isAfter(Instant.now())) throw Metadata.conflict();
@@ -186,20 +209,31 @@ class Materializations {
 					db.update("INSERT INTO fact_snapshot SELECT * FROM previous_rows WHERE " + column + " < ?", java.sql.Date.valueOf(window.from()));
 					db.execute("DROP TABLE previous_rows");
 				}
-				long rows = policy.verify(db, table);
+				String batch = trial ? null : "物化 " + clock.instant().truncatedTo(java.time.temporal.ChronoUnit.SECONDS)
+					+ " · " + UUID.randomUUID().toString().substring(0,8);
+				var quality = QualityReport.evaluate(db,table,policy,prior,java.time.LocalDate.now(clock),batch);
+				long rows = quality.candidate().rows();
+				if (trial) return new State(null,rows,(System.nanoTime()-start)/1000000,null,0,List.of(),null,null,loaded,quality);
+				if (!quality.passed()) {
+					verify.run();
+					throw new RefreshPolicy.Rejected(quality);
+				}
 				var indexes = d.fields().stream().filter(f -> f.role() == Warehouse.Role.TIME || f.role() == Warehouse.Role.DIMENSION)
 					.sorted(java.util.Comparator.comparing(f -> f.role() != Warehouse.Role.TIME)).map(Warehouse.Field::key).limit(4).toList();
 				for (int i = 0; i < indexes.size(); i++)
 					db.execute("CREATE INDEX scan_" + i + " ON fact_snapshot (" + table.quote(indexes.get(i)) + ")");
 				Long summaryRows = aggregate(db, d, table);
 				db.execute("ANALYZE");
-				String batch = "物化 " + Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS) + " · " + UUID.randomUUID().toString().substring(0,8);
-				var state = new State(batch, rows, (System.nanoTime() - start) / 1000000, Instant.now().plusSeconds(LIFETIME), 0, indexes, summaryRows, window == null ? null : window.from(), loaded);
+				var state = new State(batch, rows, (System.nanoTime() - start) / 1000000, Instant.now().plusSeconds(LIFETIME), 0, indexes, summaryRows, window == null ? null : window.from(), loaded,quality);
 				db.execute("CREATE TABLE build_info(receipt VARCHAR NOT NULL)");
 				db.update("INSERT INTO build_info VALUES (?)", mapper.writeValueAsString(state));
 				db.execute("COMMIT");
 				return state;
 			});
+			if (trial) {
+				verify.run();
+				return candidate;
+			}
 			Files.copy(prepared, temporary);
 			// 新文件完整关闭并再次确认来源后切换。失败时不覆盖可用的上一版。
 			verify.run();

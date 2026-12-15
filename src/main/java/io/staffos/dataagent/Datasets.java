@@ -342,14 +342,14 @@ class Datasets {
 		return key;
 	}
 
-	Materializations.State accelerate(Actor actor, Materializations.Request command, String key, RefreshPolicy policy, Runnable authorize) {
+	Materializations.State accelerate(Actor actor, Materializations.Request command, String key, RefreshPolicy policy, QualityReport.Basis accepted, Runnable authorize) {
 		var d = published(actor, command.id(), command.version());
 		if (!key.equals(partition(actor, command.id(), command.version(), d))) throw Metadata.conflict();
 		long start = System.nanoTime();
 		return marts.manage(key, command.action(), () -> {
 			var window = "incremental".equals(command.action()) ? marts.window(key, policy) : null;
 			Function<Table,Materializations.State> build = table ->
-				marts.build(key, d, actor, table, start, window, policy, () -> {
+				marts.build(key, d, actor, table, start, window, policy, accepted, "checkQuality".equals(command.action()), () -> {
 					authorize.run();
 					if (!key.equals(partition(actor, command))) throw Metadata.conflict();
 				});
@@ -379,6 +379,17 @@ class Datasets {
 		} catch (RuntimeException unavailable) {
 			return null;
 		}
+	}
+
+	record ServiceBatch(String batch, Instant expires) {}
+
+	ServiceBatch serviceBatch(Actor actor, Materializations.Request c) {
+		var d = published(actor,c.id(),c.version());
+		var service = shared(actor,c.id(),c.version(),d);
+		if (service==null) return null;
+		var state = marts.manage(service,"status",null);
+		if (state.batch()==null || !state.expires().isAfter(Instant.now()) || !service.equals(shared(actor,c.id(),c.version(),d))) return null;
+		return new ServiceBatch(state.batch(),state.expires());
 	}
 
 	<T> T query(Actor actor, String id, int version, Definition d, boolean sumsOnly, ScanPlan plan, java.util.function.BiFunction<Table,String,T> read) {

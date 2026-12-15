@@ -527,6 +527,42 @@ def verify_file_connection(call, sql, origin):
         return call("data/accelerate",dict(action="serviceStatus",version=0),"manager")
     def latest():
         return next(r for r in call("data/accelerate",dict(action="serviceList",version=0),"manager") if r["ref"]==parent_id+"@1")
+    guard = dict(coverage=[dict(field="related_label",maxMissing=33.34)],
+                 maxRowChange=0,drift=dict(field="cents",maxChange=10))
+    baseline = dict(base,minutes=0,quality=guard)
+    for bad in [dict(key=["cents"]),dict(key=["cents","cents"]),dict(key=["tenant_id","cents"]),
+                dict(coverage=[dict(field="cents",maxMissing=5)]),dict(coverage=[dict(field="related_label",maxMissing=101)]),
+                dict(drift=dict(field="related_label",maxChange=1)),dict(freshness=dict(field="cents",maxDays=1)),
+                dict(maxRowChange=-1),dict(maxRowChange=0.001),dict(sql="invalid")]:
+        parent("checkQuality",0,expected=400,policy=dict(baseline,quality=bad))
+    parent("checkQuality",0,"member",403,policy=baseline)
+    parent("checkQuality",1,expected=409,policy=baseline)
+    trial=parent("checkQuality",0,policy=dict(baseline,quality=dict(guard,key=["related_label","cents"],
+        coverage=[dict(field="related_label",maxMissing=33.33)])))
+    assert not trial["passed"] and {c["rule"] for c in trial["checks"] if not c["passed"]}=={"组合唯一键","缺失率"}
+    assert not parent("status",0)["batch"] and parent("settings",0)["runs"]==[]
+    parent("savePolicy",0,policy=baseline)
+    good=parent("refresh",1)
+    assert good["quality"]["passed"] and good["quality"]["candidate"]["total"]==33000
+    assert len([c for c in good["quality"]["checks"] if c["initial"]])==2
+    def alter_sum(n):
+        sql(f"""CREATE OR REPLACE VIEW join_sample_v AS SELECT * FROM (VALUES (1,'华东','线上',{10000*n},10),
+            (1,'华东','线下',{20000*n},20),(1,'华北','线上',{3000*n},99),
+            (2,'华东','线上',99999,10)) AS rows(tenant_id,region,channel,cents,product_id);""")
+    try:
+        alter_sum(2)
+        parent("refresh",1,expected=422)
+        rejected=parent("settings",1)["runs"][0]
+        assert not rejected["success"] and "合计波动" in rejected["message"]
+        assert rejected["quality"]["candidate"]["total"]==66000 and rejected["accepted"]["total"]==33000
+        assert parent("status",1)["batch"]==good["batch"] and call("explore",query,"manager")["total"]["value"]==33000
+        parent("clear",1)
+        assert not parent("checkQuality",1,policy=baseline)["passed"]
+    finally:
+        alter_sum(1)
+    assert parent("checkQuality",1,policy=baseline)["passed"]
+    print("全量质量试跑未写入，1/3 缺失率边界、组合空键、金额翻倍、无效规则与清除后基线保留通过",flush=True)
+    base = dict(base,quality=guard)
     assert status()["access"]["permitted"] and status()["access"]["otherReviewer"]
     parent("serviceSubmit",0,expected=400,policy=base,upstream=parent_id+"@1")
     parent("serviceSubmit",0,"member",403,policy=base)
@@ -540,7 +576,7 @@ def verify_file_connection(call, sql, origin):
         assert failure["plan"]["phase"]=="RETRY",failure
     finally:
         sql("GRANT SELECT ON join_sample_v TO reader;")
-    accelerate("serviceSubmit",revision=0,policy=base,upstream=parent_id+"@1")
+    accelerate("serviceSubmit",revision=0,policy=dict(base,quality=None),upstream=parent_id+"@1")
     accelerate("serviceApprove","reviewer",revision=1)
     waiting=accelerate("serviceRun",revision=2)
     assert waiting["plan"]["phase"]=="WAITING"
@@ -551,7 +587,25 @@ def verify_file_connection(call, sql, origin):
     parent("serviceAcknowledge",ack["revision"],expected=409)
     complete = parent("serviceRun",ack["revision"])
     assert complete["plan"]["phase"]=="READY" and complete["plan"]["success"],complete
-    assert call("explore",query,"manager")["batch"]
+    accepted=call("explore",query,"manager")["batch"]
+    assert accepted==parent("settings",1)["service"]["batch"]
+    try:
+        alter_sum(2)
+        held=parent("serviceRun",complete["revision"])
+        assert held["plan"]["phase"]=="QUALITY" and not held["plan"]["next"]
+        assert held["plan"]["quality"]["candidate"]["total"]==66000
+        assert status()["alerts"]==1
+        assert call("explore",query,"manager")["batch"]==accepted
+        assert call("explore/verify",query,"manager")["result"]["total"]["value"]==66000
+        handled=parent("serviceAcknowledge",held["revision"])
+        assert status()["alerts"]==0 and handled["plan"]["phase"]=="QUALITY"
+    finally:
+        alter_sum(1)
+    complete=parent("serviceRun",handled["revision"])
+    assert complete["plan"]["phase"]=="READY" and complete["plan"]["quality"]["passed"]
+    assert complete["plan"]["quality"]["previous"]["total"]==33000
+    assert parent("settings",1)["service"]["batch"]!=accepted
+    print("服务任务拦截异常合计、保留合格批次、确认告警、修复重跑与来源直查对账通过",flush=True)
     child=accelerate("serviceRun",revision=waiting["revision"])
     assert child["plan"]["success"] and call("explore",combined,"manager")["batch"]
     assert accelerate("serviceHistory",revision=child["revision"])[0]["phase"]=="READY"

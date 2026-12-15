@@ -27,8 +27,9 @@ class RefreshPlans {
 	private final Map<String, Lease> active = new ConcurrentHashMap<>();
 	private final Object[] locks = new Object[64];
 
-	record Run(Instant at, boolean automatic, boolean success, String message, String batch, Long loaded) {}
-	record Info(int revision, RefreshPolicy policy, Instant next, boolean running, List<Run> runs) {}
+	record Run(Instant at, boolean automatic, boolean success, String message, String batch, Long loaded,
+		QualityReport quality, QualityReport.Basis accepted) {}
+	record Info(int revision, RefreshPolicy policy, Instant next, boolean running, List<Run> runs, Datasets.ServiceBatch service) {}
 	record Lease(Actor actor, Request command, Runnable authorize, Instant next, int minutes, AtomicBoolean running) {}
 
 	RefreshPlans(Metadata meta, Datasets datasets, Clock clock) {
@@ -47,18 +48,22 @@ class RefreshPlans {
 			.orElseGet(() -> new Asset<>(key, 0, actor.uid(), RefreshPolicy.DEFAULT));
 	}
 
-	private Info info(Actor actor, String key, Asset<RefreshPolicy> row) {
+	private QualityReport.Basis baseline(Actor actor, String key) {
+		return meta.find(actor.tenant(),LOG,key,Run.class).map(Asset::body).map(Run::accepted).orElse(null);
+	}
+
+	private Info info(Actor actor, String key, Asset<RefreshPolicy> row, Request c) {
 		var lease = active.get(key);
 		return new Info(row.revision(), row.body(), lease == null ? null : lease.next(),
 			lease != null && lease.running().get(), meta.changes(actor.tenant(), LOG, key, Run.class).stream()
-				.map(Metadata.Change::body).toList());
+				.map(Metadata.Change::body).toList(), datasets.serviceBatch(actor,c));
 	}
 
 	Object manage(Actor actor, Request c, Runnable authorize) {
 		var key = datasets.partition(actor, c);
 		String action = c.action();
 		if (action == null) throw SalesPlan.invalid();
-		if ("settings".equals(action)) return info(actor, key, policy(actor, key));
+		if ("settings".equals(action)) return info(actor, key, policy(actor, key),c);
 		if ("savePolicy".equals(action) || "resume".equals(action)) {
 			synchronized (lock(key)) {
 				var row = policy(actor, key);
@@ -74,13 +79,23 @@ class RefreshPlans {
 					var run = new Request(value.dateField() == null ? "refresh" : "incremental", c.id(), c.version(), row.revision(), null);
 					active.put(key, new Lease(actor, run, authorize, next(value), value.minutes(), new AtomicBoolean()));
 				}
-				return info(actor, key, row);
+				return info(actor, key, row,c);
+			}
+		}
+		if ("checkQuality".equals(action)) {
+			actor.require("data:profile");
+			synchronized (lock(key)) {
+				if (c.policy()==null || c.revision()==null) throw SalesPlan.invalid();
+				if (c.revision()!=policy(actor,key).revision()) throw Metadata.conflict();
+				c.policy().validate(actor,datasets.published(actor,c.id(),c.version()));
+				authorize.run();
+				return datasets.accelerate(actor,c,key,c.policy(),baseline(actor,key),authorize).quality();
 			}
 		}
 		if ("status".equals(action) || "clear".equals(action)) {
 			synchronized (lock(key)) {
 				if ("clear".equals(action) && active.containsKey(key)) throw Metadata.conflict();
-				return datasets.accelerate(actor, c, key, RefreshPolicy.DEFAULT, authorize);
+				return datasets.accelerate(actor, c, key, RefreshPolicy.DEFAULT, null, authorize);
 			}
 		}
 		if (!"incremental".equals(action) && !"refresh".equals(action)) throw SalesPlan.invalid();
@@ -96,10 +111,11 @@ class RefreshPlans {
 			if ("incremental".equals(command.action()) && policy.dateField() == null) throw SalesPlan.invalid();
 			authorize.run();
 			policy.validate(actor, datasets.published(actor, command.id(), command.version()));
+			var prior = baseline(actor,key);
 			try {
-				var state = datasets.accelerate(actor, command, key, policy, authorize);
+				var state = datasets.accelerate(actor, command, key, policy, prior, authorize);
 				log(actor, key, new Run(clock.instant(), lease != null, true,
-					state.fromDate() == null ? "全量构建" : "增量起点 " + state.fromDate(), state.batch(), state.loaded()));
+					state.fromDate() == null ? "全量构建" : "增量起点 " + state.fromDate(), state.batch(), state.loaded(),state.quality(),state.quality().accepted()));
 				return state;
 			} catch (RuntimeException e) {
 				String message = e instanceof RefreshPolicy.Rejected r ? r.detail
@@ -111,7 +127,9 @@ class RefreshPlans {
 						case 429 -> "构建队列繁忙";
 						default -> "构建失败，请检查来源";
 					} : "构建失败，请检查来源";
-				log(actor, key, new Run(clock.instant(), lease != null, false, message, null, null));
+				var report = e instanceof RefreshPolicy.Rejected rejected ? rejected.report : null;
+				var good = report!=null && report.previous()!=null ? report.previous() : prior;
+				log(actor, key, new Run(clock.instant(), lease != null, false, message, null, null,report,good));
 				throw e;
 			}
 		}

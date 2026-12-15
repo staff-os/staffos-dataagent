@@ -2,16 +2,18 @@
 import { computed, ref, watch, onMounted, onUnmounted } from 'vue'
 import { api, ApiError } from '../sales'
 import type { Directory } from '../data'
+import QualityEditor from './QualityEditor.vue'
+import QualityEvidence from './QualityEvidence.vue'
+import { describe, validPolicy, type Policy, type Evidence } from './quality'
 
 const props = defineProps<{ directory:Directory }>()
 const emit = defineEmits<{revoked:[]}>()
-const labels = {REVIEW:'待复核',READY:'已启用',WAITING:'等待上游',RUNNING:'运行中',RETRY:'等待重试',BLOCKED:'已阻断',PAUSED:'已撤销'}
+const labels = {REVIEW:'待复核',READY:'已启用',WAITING:'等待上游',RUNNING:'运行中',RETRY:'等待重试',QUALITY:'质量拦截',BLOCKED:'已阻断',PAUSED:'已撤销'}
 type Phase=keyof typeof labels
-type Policy={ minutes:number; days:number; dateField:string|null; minRows:number; uniqueField:string|null; required:string[] }
-type Plan={ id:string; version:number; name:string; phase:Phase; policy:Policy; upstream?:string; applicant:number; reviewer?:number;
+type Plan={ id:string; version:number; name:string; phase:Phase; policy:Policy; quality?:Evidence; upstream?:string; applicant:number; reviewer?:number;
   regions:string[]; channels:string[]; fields:string[]; next?:string; success?:string; acknowledged?:string; acknowledgedBy?:number; message:string; failures:number }
 type Row={ ref:string; revision:number; plan:Plan; approve:boolean; control:boolean }
-type Event={ time:string; actor:number; phase:Phase; message:string }
+type Event={ time:string; actor:number; phase:Phase; message:string; quality?:Evidence }
 type Health={alerts:number;access:{state:'VALID'|'STALE'|'MISSING'|'DENIED';checked?:string;permitted:boolean;review:boolean;otherReviewer:boolean}}
 const health=ref<Health>()
 const accessLabels={VALID:'已核验',STALE:'授权信息已过期',MISSING:'未连接授权服务',DENIED:'当前身份不可用于后台调度'}
@@ -32,7 +34,7 @@ onMounted(()=>{
   timer=window.setInterval(()=>{if(!busy.value&&!document.hidden)monitor()},30000)
 })
 onUnmounted(()=>{runId++;window.clearInterval(timer)})
-const defaults=():Policy=>({ minutes:30,days:1,dateField:null,minRows:1,uniqueField:null,required:[] })
+const defaults=():Policy=>({ minutes:30,days:1,dateField:null,minRows:1,uniqueField:null,required:[],quality:null })
 const draft=ref(defaults()), target=ref(''), parent=ref<string|null>(null)
 const rows=ref<Row[]>([]), history=ref<Event[]>([]), inspected=ref('')
 const expanded=ref(false), busy=ref(false), error=ref(''), editing=ref(false)
@@ -115,42 +117,42 @@ watch(expanded,v=>{if(v) act('serviceList')})
           <label>刷新方式<select v-model="draft.dateField"><option :value="null">全量刷新</option>
             <option v-for="f in dates" :key="f.key" :value="f.key">增量 · {{f.name}}</option></select></label>
           <label v-if="draft.dateField">回看天数<input type="number" v-model.number="draft.days" min="1" max="31"/></label>
-          <label>至少保留行数<input type="number" v-model.number="draft.minRows" min="0" max="1000000"/></label>
-          <label>非空唯一键<select v-model="draft.uniqueField"><option :value="null">不限制</option>
-            <option v-for="f in model?.fields" :key="f.key" :value="f.key">{{f.name}}</option></select></label>
         </div>
-        <p>必填字段（最多 16 项）</p>
-        <div class="toolrow"><label v-for="f in model?.fields" :key="f.key">
-          <input type="checkbox" v-model="draft.required" :value="f.key" :disabled="draft.required.length>=16&&!draft.required.includes(f.key)"/>{{f.name}}
-        </label></div>
+        <QualityEditor v-if="model" v-model="draft" :model="model"/>
         <p>按当前账号的数据范围申请。上游产生新批次后才能执行依赖任务。服务快照仅供版本、行列范围一致且具备预览和加速权限的用户使用。</p>
-        <button class="primary" :disabled="!model||!health?.access.permitted||!health.access.otherReviewer" @click="act('serviceSubmit')">提交服务任务</button>
+        <button class="primary" :disabled="!model||!validPolicy(draft)||!health?.access.permitted||!health.access.otherReviewer" @click="act('serviceSubmit')">提交服务任务</button>
       </fieldset>
       <p v-if="!busy&&!rows.length&&!error">暂无可见服务任务。个人计划仍在各模型的物化加速中管理。</p>
       <article v-for="r in rows" :key="r.ref">
         <div class="toolrow"><b>{{r.plan.name}} v{{r.plan.version}}</b>
-          <span :class="{warn:['RETRY','BLOCKED'].includes(r.plan.phase)}">{{labels[r.plan.phase]}}</span>
+          <span :class="{warn:['RETRY','BLOCKED','QUALITY'].includes(r.plan.phase)}">{{labels[r.plan.phase]}}</span>
           <span>每 {{r.plan.policy.minutes}} 分钟 · {{r.plan.upstream?'依赖 '+title(r.plan.upstream):'独立执行'}}</span>
           <button :disabled="busy" @click="act('serviceHistory',r)">执行与审批记录</button>
         </div>
         <p>{{r.plan.message}} · 上次成功 {{stamp(r.plan.success)}} · 下次执行 {{stamp(r.plan.next)}}</p>
-        <div v-if="r.plan.phase==='BLOCKED'||r.plan.phase==='RETRY'" class="incident">
-          <b>{{r.plan.phase==='BLOCKED'?'需修复并重新复核':'系统将自动重试'}} · {{r.plan.failures}} 次异常</b>
+        <QualityEvidence v-if="r.plan.quality && (r.plan.phase==='QUALITY'||r.plan.phase==='READY')" :report="r.plan.quality" :model="directory.modelDefinitions[r.ref]"/>
+        <div v-if="['BLOCKED','RETRY','QUALITY'].includes(r.plan.phase)" class="incident">
+          <b>{{r.plan.phase==='BLOCKED'?'需修复并重新复核':r.plan.phase==='QUALITY'?'请修复数据并人工重跑':'系统将自动重试'}} · {{r.plan.failures}} 次异常</b>
           <p v-if="r.plan.acknowledged">由 {{r.plan.acknowledgedBy}} 在 {{stamp(r.plan.acknowledged)}} 确认</p>
           <button v-else-if="r.control" :disabled="busy" @click="act('serviceAcknowledge',r)">确认告警</button>
+          <p v-if="r.plan.phase==='QUALITY'">未替换快照。已通过检查的上一批仍受有效期和授权约束。变更规则需撤销后重新申请。</p>
           <p>确认仅记录处理人，不会恢复任务或改变重试时间。</p>
         </div>
         <details :open="r.plan.phase==='REVIEW'">
           <summary>范围与质量规则 · 申请人 {{r.plan.applicant}} · 复核人 {{r.plan.reviewer??'—'}}</summary>
           <p>{{r.plan.regions.join('、')}} / {{r.plan.channels.join('、')}} · {{r.plan.fields.join('、')}}</p>
           <p>{{r.plan.policy.dateField?r.plan.policy.dateField+' 回看 '+r.plan.policy.days+' 天':'全量'}} · 至少 {{r.plan.policy.minRows}} 行 · 唯一键 {{r.plan.policy.uniqueField||'无'}} · 必填 {{r.plan.policy.required.join('、')||'无'}}</p>
+          <p v-for="item in describe(r.plan.policy,directory.modelDefinitions[r.ref])" :key="item">{{item}}</p>
         </details>
         <div v-if="inspected===r.ref" class="events">
-          <p v-for="(h,i) in history" :key="i">{{stamp(h.time)}} · {{h.actor===-1?'服务':h.actor}} · {{labels[h.phase]}} · {{h.message}}</p>
+          <div v-for="(h,i) in history" :key="i">
+            <p>{{stamp(h.time)}} · {{h.actor===-1?'服务':h.actor}} · {{labels[h.phase]}} · {{h.message}}</p>
+            <QualityEvidence v-if="h.quality" :report="h.quality" :model="directory.modelDefinitions[r.ref]" />
+          </div>
         </div>
         <div class="toolrow">
           <button v-if="r.approve&&r.plan.phase==='REVIEW'" class="primary" :disabled="busy||!health?.access.review" @click="act('serviceApprove',r)">复核并启用</button>
-          <button v-if="r.control&&['READY','RETRY','WAITING'].includes(r.plan.phase)" :disabled="busy" @click="act('serviceRun',r)">立即执行</button>
+          <button v-if="r.control&&['READY','RETRY','WAITING','QUALITY'].includes(r.plan.phase)" :disabled="busy" @click="act('serviceRun',r)">{{r.plan.phase==='QUALITY'?'修复后重跑':'立即执行'}}</button>
           <button v-if="r.control&&r.plan.phase!=='PAUSED'" :disabled="busy" @click="act('servicePause',r)">撤销任务</button>
         </div>
       </article>

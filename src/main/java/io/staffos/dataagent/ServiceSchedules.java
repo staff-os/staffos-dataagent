@@ -18,11 +18,11 @@ import io.staffos.dataagent.StaffAccess.Actor;
 @Service
 class ServiceSchedules {
 	static final String KIND = "mart-service";
-	enum Phase { REVIEW, READY, WAITING, RUNNING, RETRY, BLOCKED, PAUSED }
+	enum Phase { REVIEW, READY, WAITING, RUNNING, RETRY, QUALITY, BLOCKED, PAUSED }
 	record Plan(String id, int version, String name, long applicant, Long reviewer, List<String> regions,
 			List<String> channels, List<String> fields, Map<String,Integer> revisions, RefreshPolicy policy,
 			String upstream, String grant, Phase phase, Instant next, int failures, Instant success, String message,
-			String applicantStamp, String reviewerStamp, Instant acknowledged, Long acknowledgedBy) {
+			String applicantStamp, String reviewerStamp, Instant acknowledged, Long acknowledgedBy, QualityReport quality) {
 		String ref() { return id + "@" + version; }
 		boolean enabled() { return reviewer != null && phase != Phase.PAUSED && phase != Phase.BLOCKED; }
 		boolean covers(Actor actor) {
@@ -30,26 +30,30 @@ class ServiceSchedules {
 		}
 		Plan update(Long approved, Phase status, Instant due, int errors, Instant completed, String note) {
 			return new Plan(id,version,name,applicant,approved,regions,channels,fields,revisions,policy,upstream,grant,status,due,errors,completed,note,
-				applicantStamp,reviewerStamp,null,null);
+				applicantStamp,reviewerStamp,null,null,quality);
+		}
+		Plan measured(QualityReport report) {
+			return new Plan(id,version,name,applicant,reviewer,regions,channels,fields,revisions,policy,upstream,grant,
+				phase,next,failures,success,message,applicantStamp,reviewerStamp,acknowledged,acknowledgedBy,report);
 		}
 		Plan approve(long uid, String stamp, Instant due) {
 			return new Plan(id,version,name,applicant,uid,regions,channels,fields,revisions,policy,upstream,grant,
-				Phase.READY,due,0,null,"服务任务已批准",applicantStamp,stamp,null,null);
+				Phase.READY,due,0,null,"服务任务已批准",applicantStamp,stamp,null,null,null);
 		}
 		boolean incident() {
-			return phase==Phase.RETRY || phase==Phase.BLOCKED;
+			return phase==Phase.RETRY || phase==Phase.QUALITY || phase==Phase.BLOCKED;
 		}
 		Plan acknowledge(long uid, Instant at) {
 			return new Plan(id,version,name,applicant,reviewer,regions,channels,fields,revisions,policy,upstream,grant,
-				phase,next,failures,success,message,applicantStamp,reviewerStamp,at,uid);
+				phase,next,failures,success,message,applicantStamp,reviewerStamp,at,uid,quality);
 		}
 		Plan display() {
 			return new Plan(id,version,name,applicant,reviewer,regions,channels,fields,revisions,policy,upstream,null,
-				phase,next,failures,success,message,null,null,acknowledged,acknowledgedBy);
+				phase,next,failures,success,message,null,null,acknowledged,acknowledgedBy,quality);
 		}
 	}
 	record Entry(String ref, int revision, Plan plan, boolean approve, boolean control) {}
-	record Event(Instant time, Phase phase, String message, long actor) {}
+	record Event(Instant time, Phase phase, String message, long actor, QualityReport quality) {}
 	record Due(long tenant, String id) {}
 
 	private final Metadata meta;
@@ -100,7 +104,8 @@ class ServiceSchedules {
 		if ("serviceHistory".equals(c.action())) {
 			if (!meta.require(tenant,KIND,ref,Plan.class).body().covers(actor)) throw SalesScope.denied();
 			return meta.changes(tenant,KIND,ref,Plan.class).stream().filter(v -> v.body().covers(actor))
-				.map(v -> new Event(v.at(),v.body().phase(),(v.body().acknowledged()!=null?"已确认告警 · ":"")+v.body().message(),v.actor())).toList();
+				.map(v -> new Event(v.at(),v.body().phase(),(v.body().acknowledged()!=null?"已确认告警 · ":"")+v.body().message(),v.actor(),
+					v.body().phase()==Phase.READY || v.body().phase()==Phase.QUALITY ? v.body().quality() : null)).toList();
 		}
 		if ("serviceRun".equals(c.action())) {
 			var current = meta.require(tenant,KIND,ref,Plan.class);
@@ -127,7 +132,7 @@ class ServiceSchedules {
 				if (pins==null) throw SalesPlan.invalid();
 				plan = new Plan(c.id(),c.version(),model.name(),actor.uid(),null,actor.scope().regions(),actor.scope().channels(),
 					model.fields().stream().map(Warehouse.Field::key).toList(),pins,c.policy(),c.upstream(),UUID.randomUUID().toString(),
-					Phase.REVIEW,null,0,null,"等待其他发布人复核",permissions.stamp(tenant,actor.uid(),false),null,null,null);
+					Phase.REVIEW,null,0,null,"等待其他发布人复核",permissions.stamp(tenant,actor.uid(),false),null,null,null,null);
 			} else {
 				var row = current.orElseThrow(SalesScope::denied);
 				var old = row.body();
@@ -187,13 +192,13 @@ class ServiceSchedules {
 			var worker = worker(tenant,p);
 			var c = new Request(p.policy().dateField()==null?"refresh":"incremental",p.id(),p.version(),null,null);
 			String key = datasets.partition(worker,c);
-			var state = datasets.accelerate(worker,c,key,p.policy(),() -> {
+			var state = datasets.accelerate(worker,c,key,p.policy(),p.quality()==null?null:p.quality().accepted(),() -> {
 				if (meta.require(tenant,KIND,row.id(),Plan.class).revision()!=claim.revision() || !worker.equals(worker(tenant,p)))
 					throw Metadata.conflict();
 			});
 			var now=clock.instant();
 			result = p.update(p.reviewer(),Phase.READY,now.plusSeconds(p.policy().minutes()*60L),0,now,
-				(state.fromDate()==null?"全量":"增量")+" · 读取 "+state.loaded()+" 行 · "+state.batch());
+				(state.fromDate()==null?"全量":"增量")+" · 读取 "+state.loaded()+" 行 · "+state.batch()).measured(state.quality());
 		} catch (RuntimeException e) {
 			int status = e instanceof ResponseStatusException ex ? ex.getStatusCode().value() : 500;
 			int failures=p.failures()+1;
@@ -204,8 +209,13 @@ class ServiceSchedules {
 				case 429 -> "构建资源繁忙";
 				default -> "请检查数据来源和执行资源";
 			};
-			result=p.update(p.reviewer(),retry?Phase.RETRY:Phase.BLOCKED,retry?clock.instant().plusSeconds(60L<<(failures-1)):null,
-				failures,p.success(),note);
+			if (e instanceof RefreshPolicy.Rejected rejected && rejected.report!=null) {
+				// 只拦截候选批次。保留尚在有效期且授权未变的上次成功结果，等待修复后人工重跑。
+				result = p.update(p.reviewer(),Phase.QUALITY,null,failures,p.success(),note).measured(rejected.report);
+			} else {
+				result = p.update(p.reviewer(),retry?Phase.RETRY:Phase.BLOCKED,retry?clock.instant().plusSeconds(60L<<(failures-1)):null,
+					failures,p.success(),note);
+			}
 		}
 		return meta.saveOwned(tenant,-1,KIND,row.id(),claim.revision(),result);
 	}
