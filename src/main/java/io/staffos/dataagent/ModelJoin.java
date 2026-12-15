@@ -14,13 +14,49 @@ import io.staffos.dataagent.Datasets.Definition;
 import io.staffos.dataagent.Warehouse.Field;
 import io.staffos.dataagent.Warehouse.Table;
 
-record ModelJoin(Table main, Table related, Definition definition) {
+record ModelJoin(Table main, Table related, Definition definition, List<Table> others) {
+	ModelJoin(Table main, Table related, Definition definition) {
+		this(main, related, definition, List.of());
+	}
+
+	record Arm(String source, String view, String leftKey, String rightKey, Kind kind, Map<String,String> outputs) {
+	}
+
 	enum Kind {
 		LEFT, INNER
 	}
 
 	record Relation(String view, String leftKey, String rightKey, Kind kind,
-		@com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String source) {
+		@com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String source,
+		@com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY) List<Arm> extra) {
+		Relation {
+			extra = extra == null ? List.of() : extra;
+			if (extra.size() > 3 || !extra.isEmpty() && source == null) throw SalesPlan.invalid();
+			for (var arm : extra)
+				if (arm == null || arm.source() == null || arm.view() == null || arm.kind() == null || arm.leftKey() == null
+					|| arm.rightKey() == null || arm.outputs() == null || arm.outputs().size() > 64) throw SalesPlan.invalid();
+		}
+
+		Relation project(List<Field> fields) {
+			var keys = fields.stream().map(Field::key).collect(Collectors.toSet());
+			return new Relation(view, leftKey, rightKey, kind, source, extra.stream().map(a -> {
+				var visible = new LinkedHashMap<>(a.outputs());
+				visible.keySet().retainAll(keys);
+				return new Arm(a.source(), a.view(), a.leftKey(), a.rightKey(), a.kind(), visible);
+			}).toList());
+		}
+	}
+
+	List<Arm> arms() {
+		var r = definition.join();
+		var list = new ArrayList<Arm>();
+		list.add(new Arm(r.source(), r.view(), r.leftKey(), r.rightKey(), r.kind(), definition.relatedFields()));
+		list.addAll(r.extra());
+		return list;
+	}
+
+	Table side(int i) {
+		return i == 0 ? related : others.get(i - 1);
 	}
 
 	record Summary(long mainRows, long emptyKeys, long unmatchedRows, long resultRows) {
@@ -47,11 +83,30 @@ record ModelJoin(Table main, Table related, Definition definition) {
 			left.put(alias, column);
 		}
 		if (definition.relatedFields().size() != definition.relatedFields().values().stream().distinct().count()) throw SalesPlan.invalid();
+		var physical = main.fields().stream().collect(Collectors.toMap(Field::key, Function.identity()));
+		for (int i = 0; i < others.size(); i++) {
+			var a = relation.extra().get(i);
+			var schema = others.get(i).fields().stream().collect(Collectors.toMap(Field::key, Function.identity()));
+			var l = physical.get(a.leftKey());
+			var r = schema.get(a.rightKey());
+			if (l == null || r == null || Federation.family(l.type()).isEmpty()
+				|| !Federation.family(l.type()).equals(Federation.family(r.type()))) throw SalesPlan.invalid();
+			for (var e : a.outputs().entrySet()) {
+				main.quote(e.getKey());
+				var field = schema.get(e.getValue());
+				if (!e.getKey().startsWith("dim_") || field == null || left.putIfAbsent(e.getKey(), field) != null) throw SalesPlan.invalid();
+			}
+		}
 		return left;
 	}
 
 	void requireUnique(Map<String, Object> params, boolean scoped) {
-		String key = related.quote(definition.join().rightKey());
+		var links = arms();
+		for (int i = 0; i < links.size(); i++) checkUnique(side(i), links.get(i).rightKey(), params, scoped);
+	}
+
+	static void checkUnique(Table related, String rightKey, Map<String,Object> params, boolean scoped) {
+		String key = related.quote(rightKey);
 		String sql = "SELECT 1 FROM " + related.name() + " WHERE "
 			+ (scoped ? ScopedView.scope("") : "tenant_id=:tenant")
 			+ " AND " + key + " IS NOT NULL GROUP BY " + key + " HAVING COUNT(*)>1 LIMIT 1";

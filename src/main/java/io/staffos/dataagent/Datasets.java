@@ -43,7 +43,7 @@ class Datasets {
 			for (Field field : visible) {
 				if (relatedFields.containsKey(field.key())) related.put(field.key(), relatedFields.get(field.key()));
 			}
-			return new Definition(name, source, view, visible, grain, join, related);
+			return new Definition(name, source, view, visible, grain, join == null ? null : join.project(visible), related);
 		}
 
 		Definition catalog() {
@@ -190,6 +190,10 @@ class Datasets {
 		if (definition.join() != null && definition.join().source() != null) {
 			var right = sources.get(definition.join().source());
 			if (right == null || right.disabled()) return null;
+			for (var a : definition.join().extra()) {
+				var dependency = sources.get(a.source());
+				if (dependency == null || dependency.disabled()) return null;
+			}
 		}
 		if (release.legacy() && allColumns(actor)
 			&& (editor(actor) || reviewer(actor) || actor.datasets().contains(release.ref()))) return definition;
@@ -300,10 +304,10 @@ class Datasets {
 		});
 	}
 
-	private <T> T executeJoin(ModelJoin join, Map<String,Object> params, Function<ModelJoin,T> action) {
+	private <T> T executeJoin(ModelJoin join, Map<String,Object> params, Function<Federation.Joined,T> action) {
 		if (join.definition().join().source() != null) return Federation.run(join, params, action);
 		join.requireUnique(params, true);
-		return action.apply(join);
+		return action.apply(new Federation.Joined(join.table(), () -> join.summary(params)));
 	}
 
 	private <T> T withJoin(long tenant, Definition definition, Function<ModelJoin, T> action) {
@@ -319,7 +323,7 @@ class Datasets {
 			if ("ledger".equals(right.binding()) || right.binding().equals(source.binding())) throw SalesPlan.invalid();
 			var result = warehouse.use(tenant, source.binding(), definition.view(), main ->
 				warehouse.use(tenant, right.binding(), relation.view(), related ->
-					action.apply(new ModelJoin(main, related, definition))));
+					openArms(tenant, new ModelJoin(main, related, definition), action)));
 			if (!source.equals(source(tenant, definition.source())) || !right.equals(source(tenant, relation.source())))
 				throw Metadata.conflict();
 			return result;
@@ -328,6 +332,22 @@ class Datasets {
 		T result = warehouse.join(tenant, source.binding(), definition.view(), relation.view(),
 			(main, related) -> action.apply(new ModelJoin(main, related, definition)));
 		if (!source.equals(source(tenant, definition.source()))) throw Metadata.conflict();
+		return result;
+	}
+
+	private <T> T openArms(long tenant, ModelJoin join, Function<ModelJoin,T> action) {
+		var arms = join.definition().join().extra();
+		int index = join.others().size();
+		if (index == arms.size()) return action.apply(join);
+		var arm = arms.get(index);
+		var dependency = source(tenant, arm.source());
+		if (dependency.disabled() || "ledger".equals(dependency.binding())) throw SalesScope.denied();
+		var result = warehouse.use(tenant, dependency.binding(), arm.view(), table -> {
+			var tables = new ArrayList<>(join.others());
+			tables.add(table);
+			return openArms(tenant, new ModelJoin(join.main(), join.related(), join.definition(), tables), action);
+		});
+		if (!dependency.equals(source(tenant, arm.source()))) throw Metadata.conflict();
 		return result;
 	}
 
@@ -362,7 +382,7 @@ class Datasets {
 				checkFields(d, join.available());
 				if (publishing) {
 					join.requireUnique(Map.of("tenant", tenant), false);
-					if (d.join().source() != null) executeJoin(join, ScopedView.parameters(actor), ready -> ready.summary(ScopedView.parameters(actor)));
+					if (d.join().source() != null) executeJoin(join, ScopedView.parameters(actor), ready -> ready.summary().get());
 				}
 				return d;
 			});
@@ -377,6 +397,7 @@ class Datasets {
 		var keys = d.fields().stream().map(Field::key).collect(Collectors.toSet());
 		if (keys.size() != d.fields().size() || !keys.containsAll(d.relatedFields().keySet())
 			|| d.join() == null && !d.relatedFields().isEmpty()
+			|| d.join() != null && d.join().extra().stream().anyMatch(a -> !keys.containsAll(a.outputs().keySet()))
 			|| d.fields().stream().map(Field::name).distinct().count() != d.fields().size()) throw SalesPlan.invalid();
 	}
 
@@ -394,6 +415,16 @@ class Datasets {
 		actor.manage("data:manage");
 		if (command.action() == null || command.revision() < 0) throw SalesPlan.invalid();
 		long tenant = actor.tenant();
+		if ("discover".equals(command.action())) {
+			actor.require("data:preview");
+			var d = command.dataset();
+			if (d == null || d.join() == null || d.join().source() == null || !d.join().extra().isEmpty()) throw SalesPlan.invalid();
+			var left = source(tenant, d.source());
+			var right = source(tenant, d.join().source());
+			if (left.disabled() || right.disabled() || "ledger".equals(left.binding()) || "ledger".equals(right.binding())) throw SalesScope.denied();
+			return warehouse.use(tenant, left.binding(), d.view(), a -> warehouse.use(tenant, right.binding(), d.join().view(),
+				b -> Discovery.find(a, b, ScopedView.parameters(actor))));
+		}
 		if ("previewJoin".equals(command.action())) return draftPreview(actor, command.dataset());
 		if ("testDirect".equals(command.action())) return updateDirect(actor, command, false);
 		if ("inspect".equals(command.action())) {
@@ -607,7 +638,7 @@ class Datasets {
 	}
 
 	private static boolean references(Definition d, String id) {
-		return id.equals(d.source()) || d.join() != null && id.equals(d.join().source());
+		return id.equals(d.source()) || d.join() != null && (id.equals(d.join().source()) || d.join().extra().stream().anyMatch(a -> id.equals(a.source())));
 	}
 
 	private void ensureUnused(long tenant, String id) {
@@ -655,7 +686,7 @@ class Datasets {
 			checkFields(d, join.available());
 			var params = ScopedView.parameters(actor);
 			return executeJoin(join, params, ready ->
-				new JoinPreview(sample(scoped(actor, d, ready.table())), ready.summary(params)));
+				new JoinPreview(sample(scoped(actor, d, ready.table())), ready.summary().get()));
 		});
 	}
 

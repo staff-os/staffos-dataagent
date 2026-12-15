@@ -16,6 +16,11 @@ final class QueryControl {
 	private volatile PreparedStatement active;
 	private volatile boolean cancelled;
 
+	static void checkpoint() {
+		var control = ACTIVE.get();
+		if (control != null && control.cancelled) throw new CancellationException();
+	}
+
 	boolean cancelled() {
 		return cancelled;
 	}

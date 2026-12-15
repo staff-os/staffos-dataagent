@@ -23,10 +23,10 @@ import org.springframework.web.server.ResponseStatusException;
 import io.staffos.dataagent.Warehouse.Engine;
 import io.staffos.dataagent.Warehouse.Table;
 
-// 每次读数独占一个无名内存库。只复制两侧当前可见的行、匹配键与投影列，关闭连接即销毁。
+// 每次读数独占一个临时磁盘库。只复制两侧当前可见的行、匹配键与投影列，关闭连接即销毁。
 final class Federation {
-	private static final int MAX_ROWS = 10000;
-	private static final Semaphore SLOTS = new Semaphore(3);
+	private static final int MAX_ROWS = 1000000;
+	private static final Semaphore SLOTS = new Semaphore(2);
 
 	static String family(String type) {
 		return switch (type.toUpperCase(Locale.ROOT)) {
@@ -37,34 +37,83 @@ final class Federation {
 		};
 	}
 
-	static <T> T run(ModelJoin source, Map<String, Object> params, Function<ModelJoin,T> read) {
+	record Joined(Table table, java.util.function.Supplier<ModelJoin.Summary> summary) {
+	}
+
+	static <T> T run(ModelJoin source, Map<String, Object> params, Function<Joined,T> read) {
 		if (!SLOTS.tryAcquire()) throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "跨源任务繁忙，请稍后重试");
-		try (var conn = DriverManager.getConnection("jdbc:h2:mem:;DATABASE_TO_LOWER=TRUE;TRACE_LEVEL_FILE=0")) {
-			var jdbc = new JdbcTemplate(new SingleConnectionDataSource(conn, true));
-			jdbc.setQueryTimeout(15);
-			var d = source.definition();
-			var left = new LinkedHashSet<>(List.of("tenant_id", "region", "channel", d.join().leftKey()));
-			var right = new LinkedHashSet<>(List.of("tenant_id", "region", "channel", d.join().rightKey()));
-			for (var field : d.fields()) {
-				var from = d.relatedFields().get(field.key());
-				if (from == null) left.add(field.key());
-				else right.add(from);
+		java.nio.file.Path path = null;
+		try {
+			path = java.nio.file.Files.createTempDirectory("analytics-join-");
+			try (var conn = DriverManager.getConnection("jdbc:h2:file:" + path.resolve("work")
+				+ ";DATABASE_TO_LOWER=TRUE;TRACE_LEVEL_FILE=0;CACHE_SIZE=8192;MAX_MEMORY_ROWS=4096")) {
+				var jdbc = new JdbcTemplate(new SingleConnectionDataSource(conn, true));
+				jdbc.setQueryTimeout(40);
+				conn.setAutoCommit(false);
+				return read.apply(assemble(source, jdbc, params));
 			}
-			var budget = new Budget();
-			var main = budget.copy(jdbc, "model_main", source.main(), left, params);
-			var related = budget.copy(jdbc, "model_related", source.related(), right, params);
-			var local = new ModelJoin(main, related, d);
-			local.requireUnique(params, true);
-			return read.apply(local);
-		} catch (SQLException e) {
+		} catch (SQLException | java.io.IOException e) {
 			throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "跨源计算资源不可用");
 		} finally {
 			SLOTS.release();
+			if (path != null) org.springframework.util.FileSystemUtils.deleteRecursively(path.toFile());
 		}
 	}
 
+	private static Joined assemble(ModelJoin source, JdbcTemplate jdbc, Map<String,Object> params) {
+		var budget = new Budget();
+		var arms = source.arms();
+		var keys = new LinkedHashSet<>(List.of("tenant_id", "region", "channel"));
+		var projections = new ArrayList<>(List.of("m.tenant_id", "m.region", "m.channel"));
+		var links = new StringBuilder(" FROM model_main m");
+		var matched = new ArrayList<String>();
+		var mandatory = new ArrayList<String>();
+		var missing = new ArrayList<String>();
+		var aliases = new java.util.HashSet<String>();
+		for (int i = 0; i < arms.size(); i++) {
+			var arm = arms.get(i);
+			keys.add(arm.leftKey());
+			var columns = new LinkedHashSet<>(List.of(arm.rightKey()));
+			columns.addAll(arm.outputs().values());
+			var name = "dim" + i;
+			var dimension = budget.copy(jdbc, name, source.side(i), columns, params);
+			String right = dimension.quote(arm.rightKey());
+			try {
+				jdbc.execute("CREATE UNIQUE INDEX idx_" + name + " ON " + name + "(" + right + ")");
+			} catch (org.springframework.dao.DuplicateKeyException e) {
+				throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "维表匹配键不唯一");
+			}
+			String left = "m." + dimension.quote(arm.leftKey());
+			String match = name + "." + right;
+			matched.add(match + " IS NOT NULL");
+			missing.add(left + " IS NULL");
+			if (arm.kind() == ModelJoin.Kind.INNER) mandatory.add(match + " IS NOT NULL");
+			links.append(" LEFT JOIN ").append(name).append(" ON ").append(left).append("=").append(match);
+			arm.outputs().forEach((alias, physical) -> {
+				aliases.add(alias);
+				projections.add(name + "." + dimension.quote(physical) + " AS " + dimension.quote(alias));
+			});
+		}
+		for (var f : source.definition().fields()) {
+			if (aliases.contains(f.key()) || List.of("region", "channel").contains(f.key())) continue;
+			keys.add(f.key());
+			projections.add("m." + Engine.POSTGRESQL.quote(f.key()));
+		}
+		var main = budget.copy(jdbc, "model_main", source.main(), keys, params);
+		var filter = mandatory.isEmpty() ? "" : " WHERE " + String.join(" AND ", mandatory);
+		var plan = "(SELECT " + String.join(",", projections) + links + filter + ") model_rows";
+		return new Joined(new Table(main.jdbc(), plan, main.engine()), () -> {
+			var summary = "SELECT COUNT(*), COUNT(CASE WHEN " + String.join(" OR ", missing)
+				+ " THEN 1 END), COUNT(CASE WHEN " + String.join(" AND ", matched)
+				+ " THEN 1 END), COUNT(CASE WHEN " + (mandatory.isEmpty() ? "TRUE" : String.join(" AND ", mandatory))
+				+ " THEN 1 END)" + links;
+			return jdbc.queryForObject(summary, (rs, i) -> new ModelJoin.Summary(rs.getLong(1), rs.getLong(2),
+				rs.getLong(1) - rs.getLong(3), rs.getLong(4)));
+		});
+	}
+
 	private static final class Budget {
-		private int remaining = 8 * 1024 * 1024;
+		private long remaining = 512L * 1024 * 1024;
 
 		Table copy(JdbcTemplate jdbc, String name, Table source, Set<String> keys, Map<String, Object> params) {
 			String fields = keys.stream().map(source::quote).collect(Collectors.joining(","));
@@ -72,6 +121,10 @@ final class Federation {
 			// 目标表采用双引号标识符，避免保留字和大小写歧义。列类型从驱动元数据映射到固定白名单。
 			var target = new Table(new NamedParameterJdbcTemplate(jdbc), name, Engine.POSTGRESQL);
 			source.jdbc().execute(sql, params, statement -> {
+				if (source.engine() == Engine.POSTGRESQL || source.engine() == Engine.MYSQL) {
+					statement.getConnection().setAutoCommit(false);
+					statement.setFetchSize(source.engine() == Engine.MYSQL ? Integer.MIN_VALUE : 1000);
+				}
 				try (var rs = statement.executeQuery()) {
 					var md = rs.getMetaData();
 					var definitions = new ArrayList<String>();
@@ -82,6 +135,7 @@ final class Federation {
 					int count = 0;
 					while (rs.next()) {
 						if (++count > MAX_ROWS) throw limit();
+						if (count % 500 == 0) QueryControl.checkpoint();
 						Object[] row = new Object[keys.size()];
 						for (int i = 0; i < row.length; i++) {
 							var value = rs.getObject(i + 1);
@@ -93,9 +147,11 @@ final class Federation {
 						if (batch.size() == 250) {
 							jdbc.batchUpdate(insert, batch);
 							batch.clear();
+							if (count % 5000 == 0) jdbc.execute("COMMIT");
 						}
 					}
 					if (!batch.isEmpty()) jdbc.batchUpdate(insert, batch);
+					jdbc.execute("COMMIT");
 					return null;
 				}
 			});

@@ -21,7 +21,7 @@ export function fieldChanges(old: Definition | undefined, next: Definition) {
   const changes: string[] = []
   if (!old) return [`首次发布，共 ${next.fields.length} 个字段`]
   if (old.source !== next.source || old.view !== next.view) changes.push('更换来源视图')
-  if (old.join?.view !== next.join?.view || old.join?.kind !== next.join?.kind
+  if (old.join?.source !== next.join?.source || JSON.stringify(old.join?.extra) !== JSON.stringify(next.join?.extra) || old.join?.view !== next.join?.view || old.join?.kind !== next.join?.kind
     || old.join?.leftKey !== next.join?.leftKey || old.join?.rightKey !== next.join?.rightKey) changes.push('调整视图关联')
   if (old.name !== next.name) changes.push(`${old.name} → ${next.name}`)
   if ((old.grain ?? '') !== (next.grain ?? '')) changes.push('调整每行代表的数据')

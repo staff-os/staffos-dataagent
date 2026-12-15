@@ -310,6 +310,29 @@ def verify_file_connection(call):
     call("explore", query, "manager", 403)
     manage("enableSource", revision=2, id=peer)
     assert call("explore", query, "manager")["total"]["value"] == 33000
+    candidate = manage("discover",dataset=d)
+    assert any(c["leftKey"]=="product_id" and c["rightKey"]=="col_1" and c["hits"]==2 for c in candidate)
+    extra = model("编号,厂商\n10,甲\n20,乙")
+    link = dict(extra["join"],outputs={"dim_brand":"col_2"})
+    star = dict(d,view="many_orders_v",name="大批订单",join=dict(d["join"],extra=[link]),
+                fields=d["fields"]+[dict(extra["fields"][1],key="dim_brand",name="厂商")])
+    before = time.monotonic()
+    sample = manage("previewJoin",dataset=star)
+    assert sample["summary"]["resultRows"]==100000 and len(sample["preview"]["rows"])==20
+    assert {r["dim_brand"] for r in sample["preview"]["rows"]}=={"甲","乙"}
+    print("10 万行事实表和两张独立维表预览秒数",round(time.monotonic()-before,2))
+    saved = manage("submit", dataset=star)
+    call("data/publish",dict(action="approve",id=saved["id"],revision=1),"reviewer")
+    manage("deleteSource",409,id=link["source"],revision=1)
+    large = dict(spec,name="大批汇总",dataset=saved["id"])
+    draft = call("metrics/edit",dict(action="submit",revision=0,spec=large),"manager")
+    call("metrics/review",dict(id=draft["id"],revision=1,approve=True,evidence="关联金额"),"reviewer")
+    combined = dict(metric=draft["id"]+"@1",groups=["related_label","dim_brand"],filters={})
+    value = call("explore",combined,"manager")
+    assert value["total"]["value"]==5000050000 and len(value["rows"])==2
+    manage("disableSource",revision=1,id=link["source"])
+    call("explore",combined,"manager",403)
+    manage("enableSource",revision=2,id=link["source"])
     print("PostgreSQL × CSV 关联、预览、复核、分类汇总与双侧依赖校验通过")
     print("StaffOS 文件导入权限、区域限制、类型解析和清理验证通过")
 
@@ -846,7 +869,7 @@ def integration(directory, benchmark=None, rollup=False, offline=False):
                     key="orders",
                     engine="POSTGRESQL",
                     schema="public",
-                    views=["orders_v", "model_fixture_v", "join_sample_v", "join_products_v"],
+                    views=["orders_v", "model_fixture_v", "join_sample_v", "join_products_v", "many_orders_v"],
                     url="jdbc:postgresql://warehouse:5432/postgres",
                     username="reader",
                     password=password,
@@ -1007,7 +1030,9 @@ DATAAGENT_DIRECT_TARGETS=POSTGRESQL@warehouse:5432/postgres
         INSERT INTO join_products VALUES (1,'华东','线上',10,'设备'),(1,'华东','线下',20,'配件'),
             (2,'华东','线上',10,'其他租户'),(2,'华北','线上',99,'跨租户误匹配');
         CREATE VIEW join_products_v AS SELECT * FROM join_products;
-        GRANT SELECT ON sales_batch_v,sales_event_v,orders_v,model_fixture_v,join_sample_v,join_products_v TO reader;
+        CREATE VIEW many_orders_v AS SELECT 1::bigint tenant_id, '华东'::text region,'线上'::text channel,
+          n::integer cents,(10+10*(n%2))::integer product_id FROM generate_series(1,100000) n;
+        GRANT SELECT ON sales_batch_v,sales_event_v,orders_v,model_fixture_v,join_sample_v,join_products_v,many_orders_v TO reader;
         """
         )
         if rollup and not benchmark:

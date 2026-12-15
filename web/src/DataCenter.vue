@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import Relations from './catalog/Relations.vue'
+import type { Arm } from './data'
 import DatasetInspector from './catalog/DatasetInspector.vue'
 import { fieldChanges, hasChanges, impact } from './catalog/catalog'
 import type { Library } from './metrics'
@@ -131,7 +133,20 @@ function family(type: string) {
   if (['NUMERIC','DECIMAL','INT','INTEGER','INT2','INT4','INT8','BIGINT','TINYINT','SMALLINT'].includes(t)) return 'number'
   return t === 'DATE' ? 'date' : ''
 }
-const mainFields = computed(() => fields.value.filter((f) => !Object.hasOwn(relatedFields.value, f.key)))
+function isExtra(key:string){return relation.value.extra?.some(a=>Object.hasOwn(a.outputs,key))}
+const mainFields = computed(() => fields.value.filter((f) => !isExtra(f.key) && !Object.hasOwn(relatedFields.value, f.key)))
+function applyKeys(left:string,right:string){relation.value.leftKey=left;relation.value.rightKey=right}
+function addArm(arm:Arm, added:Field[]){
+  relation.value.extra=[...(relation.value.extra??[]),arm]
+  fields.value.push(...added)
+  selected.value.push(...added.map(f=>f.key))
+}
+function removeArm(i:number){
+  const removed = relation.value.extra?.splice(i,1)[0]
+  if(!removed)return
+  fields.value=fields.value.filter(f=>!Object.hasOwn(removed.outputs,f.key))
+  selected.value=selected.value.filter(k=>!Object.hasOwn(removed.outputs,k))
+}
 const rightKeys = computed(() => {
   const left = mainFields.value.find((f) => f.key === relation.value.leftKey)
   return fields.value.filter((f) => Object.hasOwn(relatedFields.value, f.key) && left && (relation.value.source ? family(f.type) && family(f.type) === family(left.type) : f.type === left.type))
@@ -163,7 +178,7 @@ const draft = computed<Definition>(() => ({
   view: view.value,
   fields: fields.value.filter((f) => selected.value.includes(f.key)),
   grain: grain.value.trim() || undefined,
-  join: relation.value.view ? { ...relation.value } : undefined,
+  join: relation.value.view ? { ...relation.value, extra:relation.value.extra?.map(a=>({...a,outputs:Object.fromEntries(Object.entries(a.outputs).filter(([key])=>selected.value.includes(key)))})) } : undefined,
   relatedFields: relation.value.view
     ? Object.fromEntries(Object.entries(relatedFields.value).filter(([key]) => selected.value.includes(key)))
     : undefined,
@@ -177,7 +192,7 @@ const affected = computed(
 )
 const usedBy = (id: string) =>
   directory.value?.datasets
-    .filter((d) => [d.body.published, d.body.draft].some((def) => def?.source === id || def?.join?.source === id))
+    .filter((d) => [d.body.published, d.body.draft].some((def) => def?.source === id || def?.join?.source === id || def?.join?.extra?.some(a=>a.source===id)))
     .map((d) => (d.body.draft ?? d.body.published)?.name)
 function checkStatus(item: Asset<Source>) {
   if (item.body.disabled) return 'disabled'
@@ -360,12 +375,13 @@ function inspect(saved?: Definition) {
   fields.value = []
   selected.value = []
   relatedFields.value = {}
-  relation.value = saved?.join ? { ...saved.join } : { view: '', leftKey: '', rightKey: '', kind: 'LEFT' }
+  relation.value = saved?.join ? JSON.parse(JSON.stringify(saved.join)) : { view: '', leftKey: '', rightKey: '', kind: 'LEFT' }
   if (!view.value) return
   perform(async () => {
     const schema = await readFields(view.value)
     fields.value = schema.map((f) => saved?.fields.find((x) => x.key === f.key && x.type === f.type) ?? f)
     if (relation.value.view) await loadRelated(saved)
+    if(saved)fields.value.push(...saved.fields.filter(f=>isExtra(f.key)))
     selected.value = (saved?.fields ?? schema).map((f) => f.key).filter((key) => fields.value.some((f) => f.key === key))
   })
 }
@@ -393,7 +409,8 @@ async function loadRelated(saved?: Definition) {
 }
 function changeRelated() {
   fields.value = mainFields.value
-  selected.value = selected.value.filter((key) => !Object.hasOwn(relatedFields.value, key))
+  selected.value = selected.value.filter((key) => !Object.hasOwn(relatedFields.value, key)&&!isExtra(key))
+  relation.value.extra=[]
   relatedFields.value = {}
   relation.value.leftKey = relation.value.rightKey = ''
   if (relation.value.view) perform(loadRelated)
@@ -765,6 +782,7 @@ perform(refresh).then(() => {
           </p>
           <template v-if="reviewing.body.submittedBy != null && reviewing.body.draft">
             <p>提交人 {{ reviewing.body.submittedBy }} · {{ reviewing.body.draft.view }} · {{ reviewing.body.draft.grain }}</p>
+            <p v-for="(a,i) in reviewing.body.draft.join?.extra" :key="i">{{link(a.source)?.name}} / {{a.view}} · {{a.leftKey}} → {{a.rightKey}} · {{joinLabels[a.kind]}}</p>
             <p v-if="reviewing.body.draft.join">
               {{ joinLabels[reviewing.body.draft.join.kind] }} ·
               {{ reviewing.body.draft.view }}.{{ reviewing.body.draft.join.leftKey }} =
@@ -924,7 +942,7 @@ perform(refresh).then(() => {
                   <option v-for="s in peers" :key="s.id" :value="s.id">{{ s.body.name }} · {{ connection(s.body.binding)?.engine }}</option>
                 </select>
               </label>
-              <p v-if="relation.source" class="join-note">跨源多对一 · 两端分别过滤权限，每侧最多 10,000 行。请预览匹配率，两个来源的更新时间可能不同。</p>
+              <p v-if="relation.source" class="join-note">跨源多对一 · 最多 4 张维表，单表最多 100 万行，按权限分批落盘。请预览匹配率，两个来源的更新时间可能不同。</p>
               <label>关联视图
                 <select v-model="relation.view" aria-label="关联视图" @change="changeRelated">
                   <option value="">无（单表）</option>
@@ -954,6 +972,7 @@ perform(refresh).then(() => {
                 </label>
               </template>
             </template>
+            <Relations v-if="relation.source && relation.view" :directory="directory" :draft="draft" :can-preview="directory.canPreview" :main="mainFields" @apply="applyKeys" @add="addArm" @remove="removeArm"/>
             <div class="checks">
               <input v-model="schemaFilter" type="search" placeholder="搜索业务名称或物理字段" /><span
                 >选用 {{ selected.length }} / {{ fields.length }} 个字段</span
