@@ -33,7 +33,10 @@ import tools.jackson.databind.ObjectMapper;
 
 @Component
 class Materializations {
-	record Request(String action, String id, int version, Integer revision, RefreshPolicy policy) {
+	record Request(String action, String id, int version, Integer revision, RefreshPolicy policy, String upstream) {
+		Request(String action, String id, int version, Integer revision, RefreshPolicy policy) {
+			this(action, id, version, revision, policy, null);
+		}
 	}
 
 	record State(String batch, long rows, long buildMillis, Instant expires, long bytes, List<String> indexes, Long summaryRows,

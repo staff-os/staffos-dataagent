@@ -376,6 +376,7 @@ def verify_file_connection(call, sql):
     call("explore", query, "manager", 403)
     manage("enableSource", revision=2, id=peer)
     assert call("explore", query, "manager")["total"]["value"] == 33000
+    parent_id=saved["id"]
     candidate = manage("discover",dataset=d)
     assert any(c["leftKey"]=="product_id" and c["rightKey"]=="col_1" and c["hits"]==2 for c in candidate)
     extra = model("编号,厂商\n10,甲\n20,乙")
@@ -451,6 +452,35 @@ def verify_file_connection(call, sql):
     finally:
         change_orders(0)
     assert not accelerate("clear")["batch"]
+    # 服务任务不持有申请人的会话。上游先失败一次，子任务必须等待新批次。
+    base = dict(minutes=15,dateField=None,days=1,minRows=1,required=["cents"],uniqueField=None)
+    def parent(action,rev,sid="manager",expected=200,**opts):
+        return call("data/accelerate",dict(action=action,id=parent_id,version=1,revision=rev,**opts),sid,expected)
+    parent("serviceSubmit",0,expected=400,policy=base,upstream=parent_id+"@1")
+    parent("serviceSubmit",0,"member",403,policy=base)
+    assert parent("serviceSubmit",0,policy=base)["plan"]["phase"]=="REVIEW"
+    parent("serviceApprove",1,"manager",403)
+    parent("serviceApprove",1,"reviewer")
+    parent("serviceRun",1,expected=409)
+    sql("REVOKE SELECT ON join_sample_v FROM reader;")
+    try:
+        failure=parent("serviceRun",2)
+        assert failure["plan"]["phase"]=="RETRY",failure
+    finally:
+        sql("GRANT SELECT ON join_sample_v TO reader;")
+    accelerate("serviceSubmit",revision=0,policy=base,upstream=parent_id+"@1")
+    accelerate("serviceApprove","reviewer",revision=1)
+    waiting=accelerate("serviceRun",revision=2)
+    assert waiting["plan"]["phase"]=="WAITING"
+    complete = parent("serviceRun",failure["revision"])
+    assert complete["plan"]["phase"]=="READY" and complete["plan"]["success"],complete
+    assert call("explore",query,"manager")["batch"]
+    child=accelerate("serviceRun",revision=waiting["revision"])
+    assert child["plan"]["success"] and call("explore",combined,"manager")["batch"]
+    assert accelerate("serviceHistory",revision=child["revision"])[0]["phase"]=="READY"
+    accelerate("servicePause", revision=child["revision"])
+    assert not call("explore",combined,"manager")["batch"]
+    print("服务任务双人复核、失败重试、上游依赖、快照使用与撤销通过")
     refreshed = accelerate("refresh")
     assert refreshed["batch"] != generation["batch"]
     after = call("explore", combined, "manager")
@@ -1187,6 +1217,29 @@ DATAAGENT_DIRECT_TARGETS=POSTGRESQL@warehouse:5432/postgres
         assert call("jobs/status", dict(id="test-restart"), "manager")["state"] == "INTERRUPTED"
         assert call("spaces", sid="manager")["projects"]
         assert call("operations", sid="manager")["models"]["revision"] == 2
+        schedule=call("data/accelerate",dict(action="serviceList",version=0),"manager")
+        parent=next(s for s in schedule if s["plan"]["phase"]=="READY")
+        assert parent["plan"]["next"] and parent["plan"]["success"]
+        print("重启后服务任务审批和下次执行时间保留")
+        from sidebar import navigate
+        with sync_playwright() as driver:
+            browser = driver.chromium.launch()
+            page = browser.new_page(viewport={"width":1440,"height":980})
+            page.context.add_cookies([dict(name="STAFFOS_SID",value="manager",url=origin)])
+            page.goto(origin+"/apps/analytics/")
+            navigate(page,"数据模型")
+            desk=page.locator(".service-desk")
+            desk.get_by_role("button",name="后台调度",exact=True).click()
+            row=desk.locator("article").filter(has_text="跨源商品分类").filter(has_text="已启用")
+            expect(row).to_have_count(1, timeout=15000)
+            row.get_by_role("button",name="执行与审批记录").click()
+            expect(row.locator(".events")).to_contain_text("等待重试")
+            expect(row.locator(".events")).to_contain_text("已启用")
+            page.screenshot(path="target/scheduler.png",animations="disabled")
+            desk.get_by_role("button",name="新建服务任务").click()
+            expect(desk.get_by_label("依赖任务")).to_contain_text("跨源商品分类")
+            browser.close()
+        print("服务任务列表、审批记录、重试历史与可选依赖界面通过")
         print("重启遗留任务已中断，元数据与模型配置保留")
 
     def slow_test(call, query):

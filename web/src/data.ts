@@ -41,7 +41,7 @@ export interface Policy {
 }
 export interface Directory {
   alerts?: Record<string,string>
-  canAccelerate:boolean; canProfile: boolean; canManage: boolean; canAuthorize: boolean; canPreview: boolean; canPublish: boolean; canImport: boolean; canDirectConnect: boolean
+  canSchedule:boolean; canAccelerate:boolean; canProfile: boolean; canManage: boolean; canAuthorize: boolean; canPreview: boolean; canPublish: boolean; canImport: boolean; canDirectConnect: boolean
   importScope: Pick<Policy, 'regions' | 'channels'>
   bindings: { key: string; engine: string; schema: string; views: string[] }[]
   sources: Asset<Source>[]

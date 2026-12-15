@@ -22,13 +22,17 @@ import io.staffos.dataagent.StaffAccess.Policy;
 class DataController {
 	private final SourceInventory inventory;
 	private final RefreshPlans plans;
+	private final ServiceSchedules schedules;
+	private final ServiceIdentity identity;
 	private final Metadata meta;
 	private final StaffAccess access;
 	private final Datasets datasets;
 	private final Warehouse warehouse;
 	private final FileSources files;
 
-	DataController(Metadata meta, StaffAccess access, Datasets datasets, Warehouse warehouse, FileSources files, RefreshPlans plans, SourceInventory inventory) {
+	DataController(Metadata meta, StaffAccess access, Datasets datasets, Warehouse warehouse, FileSources files, RefreshPlans plans, SourceInventory inventory, ServiceSchedules schedules, ServiceIdentity identity) {
+		this.schedules = schedules;
+		this.identity = identity;
 		this.inventory = inventory;
 		this.plans = plans;
 		this.meta = meta;
@@ -58,6 +62,7 @@ class DataController {
 		boolean authorize = actor.steward() && actor.has("access:manage");
 		var result = new LinkedHashMap<String, Object>();
 		result.put("canManage", manage);
+		result.put("canSchedule", manage && actor.has("data:profile") && actor.has("data:preview") && actor.has("data:accelerate") && files.enabled() && identity.enabled());
 		result.put("canAccelerate", actor.has("data:accelerate") && actor.has("data:preview") && files.enabled());
 		result.put("canDirectConnect", manage && datasets.canDirect());
 		boolean imports = manage && actor.has("data:import") && files.enabled();
@@ -119,7 +124,9 @@ class DataController {
 
 	@PostMapping("/data/accelerate")
 	Object accelerate(@RequestBody Materializations.Request command, HttpServletRequest request) {
-		return access.checked(request, actor -> plans.manage(actor, command, access.recheck(request, actor)));
+		return access.checked(request, actor -> command.action() != null && command.action().startsWith("service")
+			? schedules.manage(actor, command, access.recheck(request, actor))
+			: plans.manage(actor, command, access.recheck(request, actor)));
 	}
 
 	@PostMapping("/data/profile")

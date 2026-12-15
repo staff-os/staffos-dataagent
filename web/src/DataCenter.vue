@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import ModelPreflight from './catalog/ModelPreflight.vue'
+import ServiceDesk from './catalog/ServiceDesk.vue'
 import SourceBrowser from './catalog/SourceBrowser.vue'
 import SourceMonitor from './catalog/SourceMonitor.vue'
 import ConnectionHealth from './catalog/ConnectionHealth.vue'
@@ -652,6 +653,7 @@ perform(refresh).then(() => {
         <span>{{ results.length }} 个数据模型</span>
       </template>
     </div>
+    <ServiceDesk v-if="!sources && !access && directory?.canSchedule" :directory="directory" @revoked="revoked" />
     <ConnectionHealth v-if="sources && directory?.canManage" :items="sourceResults" :checks="directory.checks" :busy="busy"
       @running="value=>{ busy=value; if(!value) perform(refresh) }" @checked="(key,result) => { if (directory) directory.checks[key] = result }"
       @revoked="revoked" @inspect="openConnection" />

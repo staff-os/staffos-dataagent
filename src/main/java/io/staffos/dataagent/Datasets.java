@@ -102,6 +102,7 @@ class Datasets {
 	}
 
 	private final SourceWatch watch;
+	private final ServiceIdentity serviceIdentity;
 	private final Metadata meta;
 	private final Warehouse warehouse;
 	private final Materializations marts;
@@ -119,7 +120,8 @@ class Datasets {
 			: java.time.LocalDate.now(clock).with(java.time.temporal.TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY));
 	}
 
-	Datasets(Metadata meta, Warehouse warehouse, java.time.Clock clock, DataSettings.Settings config, FileSources files, DirectConnections direct, Materializations marts, SourceWatch watch) {
+	Datasets(Metadata meta, Warehouse warehouse, java.time.Clock clock, DataSettings.Settings config, FileSources files, DirectConnections direct, Materializations marts, SourceWatch watch, ServiceIdentity serviceIdentity) {
+		this.serviceIdentity = serviceIdentity;
 		this.watch = watch;
 		this.marts = marts;
 		this.clock = clock;
@@ -298,14 +300,19 @@ class Datasets {
 	}
 
 	private String partition(Actor actor, String id, int version, Definition d) {
+		var revisions = revisions(actor.tenant(),d);
+		return revisions == null ? null : marts.key(actor, id, version, d, revisions);
+	}
+
+	Map<String,Integer> revisions(long tenant, Definition d) {
 		var revisions = new java.util.TreeMap<String,Integer>();
-		for (var entry : sources(actor.tenant())) {
+		for (var entry : sources(tenant)) {
 			if (!references(d, entry.id())) continue;
 			if (entry.body().disabled()) throw SalesScope.denied();
 			if ("ledger".equals(entry.body().binding())) return null;
 			revisions.put(entry.id(), entry.revision());
 		}
-		return marts.key(actor, id, version, d, revisions);
+		return revisions;
 	}
 
 	String partition(Actor actor, Materializations.Request command) {
@@ -339,10 +346,33 @@ class Datasets {
 		});
 	}
 
+	// 个人快照优先。共享批次要求调用者的版本、列和行范围完全相符，且任务授权仍有效。
+	private String shared(Actor actor, String id, int version, Definition d) {
+		if (!actor.has("data:preview") || !serviceIdentity.enabled()) return null;
+		var item = meta.find(actor.tenant(), ServiceSchedules.KIND, id+"@"+version, ServiceSchedules.Plan.class);
+		if (item.isEmpty()) return null;
+		var p = item.get().body();
+		if (!p.enabled() || p.success()==null || !p.regions().equals(actor.scope().regions()) || !p.channels().equals(actor.scope().channels())
+			|| !p.fields().equals(d.fields().stream().map(Field::key).toList())) return null;
+		try {
+			var worker = serviceIdentity.worker(actor.tenant(),p);
+			var pins = revisions(actor.tenant(),d);
+			if (!p.revisions().equals(pins) || !published(worker,id,version).equals(d)) return null;
+			return marts.key(worker,id,version,d,pins);
+		} catch (RuntimeException unavailable) {
+			return null;
+		}
+	}
+
 	<T> T query(Actor actor, String id, int version, Definition d, boolean sumsOnly, java.util.function.BiFunction<Table,String,T> read) {
 		if ("ledger".equals(d.source()) || !actor.has("data:accelerate")) return use(actor, d, table -> read.apply(table, null));
 		var key = partition(actor, id, version, d);
-		var result = marts.read(key, sumsOnly, read, () -> use(actor, d, table -> read.apply(table, null)));
+		var result = marts.read(key, sumsOnly, read, () -> {
+			String service = shared(actor,id,version,d);
+			var value = marts.read(service,sumsOnly,read,() -> use(actor,d,table -> read.apply(table,null)));
+			if (service != null && !service.equals(shared(actor,id,version,d))) throw Metadata.conflict();
+			return value;
+		});
 		if (key != null && !key.equals(partition(actor, id, version, d))) throw Metadata.conflict();
 		return result;
 	}
