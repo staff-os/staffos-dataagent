@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import ModelPreflight from './catalog/ModelPreflight.vue'
 import ConnectionHealth from './catalog/ConnectionHealth.vue'
 import Relations from './catalog/Relations.vue'
 import type { Arm } from './data'
@@ -162,7 +163,7 @@ const results = computed(
           .join(' ')
           .toLowerCase()
           .includes(keyword.value.trim().toLowerCase()) &&
-        (!sourceFilter.value || def.source === sourceFilter.value) &&
+        (!sourceFilter.value || [d.body.draft,d.body.published].some(x => x && (x.source===sourceFilter.value || x.join?.source===sourceFilter.value || x.join?.extra?.some(a=>a.source===sourceFilter.value)))) &&
         (!state.value || (state.value === 'open' ? !!d.body.version && !d.body.retired : d.body.submittedBy != null || hasChanges(d)))
       )
     }) ?? [],
@@ -537,11 +538,20 @@ function remove(item: Asset<Source> | Asset<Dataset>) {
     await refresh()
   })
 }
-function show(item: Asset<Dataset>) {
+function restoreVersion(item: Asset<Dataset>, version: number) {
+  if (!window.confirm('将 v' + version + ' 恢复为待编辑草稿？已发布版本保持不变。')) return
+  perform(async () => {
+    await api('data/manage', { action:'restoreVersion', id:item.id, revision:item.revision, version })
+    await refresh()
+    status.value = '已恢复为草稿。请在编辑中核对，再提交复核。'
+  })
+}
+function show(item: Asset<Dataset>, version = item.body.version) {
   close()
   perform(async () => {
-    preview.value = await api<Preview>('data/preview', { id: item.id, version: item.body.version })
-    panel.value = item.body.published!.name + ' · 已发布 v' + item.body.version
+    preview.value = await api<Preview>('data/preview', { id: item.id, version })
+    const label = directory.value?.modelDefinitions[item.id+'@'+version]?.name ?? item.body.published!.name
+    panel.value = label + ' · 已发布 v' + version
   })
 }
 perform(refresh).then(() => {
@@ -707,6 +717,8 @@ perform(refresh).then(() => {
       :directory="directory"
       :library="library"
       :item="detail"
+      @preview="show(detail,$event)"
+      @restore="restoreVersion(detail,$event)"
       @metrics="emit('metrics', $event)"
       @revoked="revoked"
     />
@@ -803,6 +815,7 @@ perform(refresh).then(() => {
               <ul><li v-for="f in reviewing.body.draft.fields" :key="f.key">{{ f.name }} · {{ f.key }} · {{ roles[f.role] }}</li></ul>
               <p>旧版本继续按原授权执行。请核对受影响作品后再迁移。</p>
             </div>
+            <ModelPreflight v-if="directory.canProfile" :id="reviewing.id" :revision="reviewing.revision" @revoked="revoked"/>
             <div class="actions">
               <button @click="review('reject')">退回草稿</button>
               <button class="primary" @click="review('approve')">批准发布</button>

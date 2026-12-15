@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ModelVersions from './ModelVersions.vue'
 import Acceleration from './Acceleration.vue'
 import { computed, ref } from 'vue'
 import { api, ApiError } from '../sales'
@@ -7,7 +8,7 @@ import type { Library } from '../metrics'
 import { completeness, impact, type Profile } from './catalog'
 
 const props = defineProps<{ item: Asset<Dataset>; directory: Directory; library?: Library }>()
-const emit = defineEmits<{ metrics: [id: string]; revoked: [] }>()
+const emit = defineEmits<{ restore:[version:number];preview:[version:number];metrics: [id: string]; revoked: [] }>()
 const profile = ref<Profile>()
 const pending = ref(false)
 const error = ref('')
@@ -60,6 +61,7 @@ async function inspect() {
         <small>扩展明细授权</small><b>{{ related.policies.length }} 条策略</b>
       </div>
     </div>
+    <ModelVersions :item="item" :directory="directory" @restore="emit('restore',$event)" @preview="emit('preview',$event)" />
     <Acceleration v-if="directory.canAccelerate && definition.source !== 'ledger'" :key="item.id+'@'+item.body.version" :id="item.id" :version="item.body.version" />
     <div class="quality-tools">
       <h2>字段与质量</h2>

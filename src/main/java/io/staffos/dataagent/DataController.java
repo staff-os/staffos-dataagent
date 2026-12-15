@@ -141,6 +141,11 @@ class DataController {
 	Object publish(@RequestBody Datasets.Review command, HttpServletRequest request) {
 		var actor = access.actor(request);
 		actor.require("data:read");
+		if ("preflight".equals(command.action())) {
+			var result = datasets.preflight(actor, command);
+			confirm(request, actor);
+			return result;
+		}
 		if ("impact".equals(command.action())) {
 			var result = datasets.impact(actor, command);
 			confirm(request, actor);

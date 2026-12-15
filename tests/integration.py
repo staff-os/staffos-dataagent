@@ -130,6 +130,10 @@ def verify_center(call, slow_test):
     publish("approve", submitted["revision"], 403)
     manage("submit", id=ident, revision=2, dataset=definition)
     publish("approve", 2, 409)
+    publish("preflight", 2, 409)
+    publish("preflight", 3, 403, sid="member")
+    observed = publish("preflight", 3)
+    assert observed["version"] == 1 and observed["rows"] > 0 and len(observed["columns"]) == len(fields)
     publish("approve", 3, 403, sid="manager")
     assert publish("approve", 3)["body"]["version"] == 1
     grant = dict(
@@ -232,7 +236,22 @@ def verify_center(call, slow_test):
     assert call("explore", q, "member")["total"]["value"] == 15000000
     impact = publish("impact", 6, version=1)
     assert impact["metrics"] >= 1 and impact["boards"] >= 1 and impact["policies"] >= 1, impact
-    publish("retire", 6, version=1)
+    manage("restoreVersion", 409, id=ident, revision=5, version=1)
+    manage("restoreVersion", 400, id=ident, revision=6, version=1, dataset=definition)
+    call("data/manage", dict(action="restoreVersion", id=ident, revision=6, version=1), "member", 403)
+    restored = manage("restoreVersion", id=ident, revision=6, version=1)
+    assert restored["body"]["version"] == 2 and restored["body"]["published"]["name"] == "新版订单明细"
+    assert restored["body"]["draft"]["name"] == definition["name"] and restored["body"].get("submittedBy") is None
+    manage("restoreVersion", 409, id=ident, revision=7, version=1)
+    manage("submit", id=ident, revision=7, dataset=restored["body"]["draft"])
+    manage("restoreVersion", 409, id=ident, revision=8, version=1)
+    assert publish("preflight", 8)["version"] == 3
+    publish("approve", 8, 403, sid="manager")
+    assert publish("approve", 8)["body"]["version"] == 3
+    assert call("boards/render", render, "member")[0]["total"]["value"] == 15000000
+    publish("retire", 9, version=1)
+    manage("restoreVersion", 403, id=ident, revision=10, version=1)
+    print("数据集草稿预检、版本恢复、冲突保护、原看板与停用隔离通过")
     call("explore", q, "member", 403)
     call("boards/render", render, "member", 403)
     call("data/preview", selection, "member", 403)

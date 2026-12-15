@@ -89,9 +89,9 @@ class Datasets {
 		FileSources.Snapshot file, DirectConnections.Settings direct) {
 	}
 
-	record Command(String action, String id, int revision, Source source, Definition dataset, String view, DirectConnections.Input direct) {
+	record Command(String action, String id, int revision, Source source, Definition dataset, String view, DirectConnections.Input direct, Integer version) {
 		Command(String action, String id, int revision, Source source, Definition dataset, String view) {
-			this(action, id, revision, source, dataset, view, null);
+			this(action, id, revision, source, dataset, view, null, null);
 		}
 	}
 
@@ -505,6 +505,18 @@ class Datasets {
 				if (DirectConnections.isBinding(stored.body().binding())) direct.delete(tenant, stored.body().binding());
 				yield Map.of("deleted", true);
 			}
+			case "restoreVersion" -> {
+				if (command.version() == null || command.dataset() != null || command.source() != null || command.direct() != null
+					|| command.view() != null || "sales".equals(command.id())) throw SalesPlan.invalid();
+				var asset = meta.require(tenant, "dataset", command.id(), Dataset.class);
+				var old = asset.body();
+				if (asset.revision() != command.revision() || old.submittedBy() != null || command.version() >= old.version()
+					|| old.draft() != null && !old.draft().equals(old.published())) throw Metadata.conflict();
+				// 仅从仍可用的历史发布版本派生草稿。现行版本、旧授权和引用均保持不变。
+				var restored = validate(actor, published(actor, asset.id(), command.version()), true);
+				yield meta.save(actor, "dataset", asset.id(), asset.revision(),
+					new Dataset(restored, old.published(), old.version(), null, old.retired()));
+			}
 			case "save", "submit" -> {
 				boolean submit = "submit".equals(command.action());
 				var body = validate(actor, command.dataset(), submit);
@@ -650,6 +662,19 @@ class Datasets {
 
 	Map<String, ConnectionCheck> checks(Actor actor) {
 		return meta.list(actor.tenant(), "source-check", ConnectionCheck.class).stream().collect(Collectors.toMap(Asset::id, Asset::body));
+	}
+
+	ScopedView.Profile preflight(Actor actor, Review command) {
+		actor.manage("data:publish");
+		actor.require("data:preview");
+		actor.require("data:profile");
+		var item = meta.require(actor.tenant(), "dataset", command.id(), Dataset.class);
+		if (command.version() != null || item.revision() != command.revision()
+			|| item.body().submittedBy() == null || item.body().draft() == null) throw Metadata.conflict();
+		var draft = validate(actor, item.body().draft(), false);
+		var profile = use(actor, draft, table -> scoped(actor, draft, table).profile(item.body().version() + 1));
+		if (meta.require(actor.tenant(), "dataset", item.id(), Dataset.class).revision() != item.revision()) throw Metadata.conflict();
+		return profile;
 	}
 
 	Impact impact(Actor actor, Review command) {
