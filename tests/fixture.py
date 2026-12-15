@@ -40,7 +40,7 @@ class Fixture(BaseHTTPRequestHandler):
                 "access:manage",
                 "data:manage",
                 "metric:read",
-                "metric:edit",
+                "metric:edit", "metric:trial",
                 "metric:suggest",
                 "metric:publish",
                 "explore:run",

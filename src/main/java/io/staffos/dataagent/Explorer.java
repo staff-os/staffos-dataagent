@@ -75,9 +75,12 @@ class Explorer {
 		if (!actor.scope().canQuery()) throw SalesScope.denied();
 		if (q == null || q.metric() == null) throw SalesPlan.invalid();
 		var metric = semantics.active(actor, q.metric());
+		return prepare(actor, q, metric, semantics.dependencies(actor, metric));
+	}
+
+	private Checked prepare(Actor actor, Query q, Release metric, Map<String, Release> tree) {
 		var spec = metric.spec();
 		var definition = datasets.published(actor, spec.dataset(), spec.version());
-		var tree = semantics.dependencies(actor, metric);
 		var fields = definition.fields().stream().map(Warehouse.Field::key).collect(Collectors.toSet());
 		if (tree.values().stream().map(Release::spec)
 			.anyMatch(s -> s.field() != null && !fields.contains(s.field()) || s.filter() != null && !fields.contains(s.filter()))) throw SalesScope.denied();
@@ -146,8 +149,40 @@ class Explorer {
 		return values;
 	}
 
+	record Trial(String id, int revision, String group, Map<String, String> filters, String time, LocalDate start, LocalDate end) {
+	}
+
+	record Comparison(Result draft, Result published, String reason) {
+	}
+
+	// 用临时版本号区分草稿，同源同版的生效口径合并到同一条聚合查询。试算不进入发布缓存。
+	Comparison trial(Actor actor, Trial input) {
+		if (input.id() == null || input.revision() < 1) throw SalesPlan.invalid();
+		var item = semantics.trialDraft(actor, input.id(), input.revision());
+		var s = item.draft();
+		var draft = new Release(input.id(), 0, s, item.author(), 0, "");
+		var active = item.active();
+		String reason = "";
+		if (active == null) reason = "首次发布，暂无生效口径";
+		else if (!active.spec().dataset().equals(s.dataset()) || active.spec().version() != s.version())
+			reason = "数据集或版本已改变，不直接比较";
+		else if (!active.spec().unit().equals(s.unit())) reason = "计量单位已改变，不直接比较";
+		var query = new Query(draft.key(), input.group() == null ? List.of() : List.of(input.group()),
+			input.filters(), input.time(), input.start(), input.end(), Compare.NONE);
+		var tree = semantics.dependencies(actor, draft);
+		if (reason.isEmpty()) tree.putAll(semantics.dependencies(actor, active));
+		var checked = prepare(actor, query, draft, tree);
+		var values = new LinkedHashMap<String, Result>();
+		executeChecked(actor, query, values, checked);
+		if (!item.equals(semantics.trialDraft(actor, input.id(), input.revision()))) throw Metadata.conflict();
+		return new Comparison(values.get(draft.key()), reason.isEmpty() ? values.get(active.key()) : null, reason);
+	}
+
 	private Result run(Actor actor, Query q, Map<String, Result> components) {
-		var checked = validate(actor, q);
+		return executeChecked(actor, q, components, validate(actor, q));
+	}
+
+	private Result executeChecked(Actor actor, Query q, Map<String, Result> components, Checked checked) {
 		var metric = checked.metric();
 		var spec = metric.spec();
 		var definition = checked.definition();

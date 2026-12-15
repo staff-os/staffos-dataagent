@@ -11,7 +11,7 @@ export interface Spec {
 export interface Release { code:string; version:number; spec:Spec; author:number; reviewer:number; evidence:string }
 export interface Draft { draft:Spec; author:number; pending:boolean; active?:Release; note:string }
 export interface Library {
-  current:Release[]; drafts:Asset<Draft>[]; history:Release[]; edit:boolean; review:boolean; explore:boolean; end:string
+  trial:boolean; current:Release[]; drafts:Asset<Draft>[]; history:Release[]; edit:boolean; review:boolean; explore:boolean; end:string
 }
 export interface Query {
   metric:string; groups:string[]; filters:Record<string,string>; time:string|null; start:string|null; end:string|null; compare:string

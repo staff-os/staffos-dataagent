@@ -46,7 +46,7 @@ class Semantics {
 	}
 
 	record Library(List<Release> current, List<Asset<Metric>> drafts, List<Release> history,
-		boolean edit, boolean review, boolean explore, java.time.LocalDate end) {
+		boolean edit, boolean review, boolean explore, java.time.LocalDate end, boolean trial) {
 	}
 
 	private final Metadata meta;
@@ -95,7 +95,8 @@ class Semantics {
 			if (edit || review) drafts.add(a);
 		}
 		var history = edit || review ? meta.list(actor.tenant(), "release", Release.class).stream().map(Asset::body).toList() : List.<Release>of();
-		return new Library(releases, drafts, history, edit, review, actor.has("explore:run") && actor.scope().canQuery(), datasets.weekEnd());
+		return new Library(releases, drafts, history, edit, review, actor.has("explore:run") && actor.scope().canQuery(), datasets.weekEnd(),
+			(edit || review) && actor.has("metric:trial") && actor.has("explore:run") && actor.scope().canQuery());
 	}
 
 	private static String ref(Spec spec) {
@@ -153,6 +154,12 @@ class Semantics {
 			if (other.code().equals(id) || !ref(other.spec()).equals(ref(s))) continue;
 			if (words.contains(other.spec().name()) || other.spec().aliases().stream().anyMatch(words::contains)) throw Metadata.conflict();
 		}
+		// 词条和指标共用同一模型内的名称。反向检查避免后发布的指标抢占已审核的业务词。
+		for (var asset : meta.list(actor.tenant(), "guide", Guides.Guide.class)) {
+			var g = asset.body();
+			if (g.status() == Guides.Status.PUBLISHED && g.article() != null && ref(s).equals(g.model())
+				&& g.article().terms().stream().anyMatch(words::contains)) throw Metadata.conflict();
+		}
 		if (s.op().composite()) {
 			if (s.field() != null || s.filter() != null || s.equalsValue() != null) throw SalesPlan.invalid();
 			dependencies(actor, new Release(id, 0, s, actor.uid(), 0, ""));
@@ -164,6 +171,18 @@ class Semantics {
 			if (s.filter() != null && (!Datasets.label(s.equalsValue()) || d.fields().stream()
 				.noneMatch(f -> f.role() == Role.DIMENSION && f.key().equals(s.filter())))) throw SalesPlan.invalid();
 		}
+	}
+
+	Metric trialDraft(Actor actor, String id, int revision) {
+		actor.require("metric:read");
+		actor.require("metric:trial");
+		actor.require("data:read");
+		actor.require("explore:run");
+		if (!actor.scope().canQuery() || !eligible(actor, "edit") && !eligible(actor, "publish")) throw SalesScope.denied();
+		var asset = meta.require(actor.tenant(), "metric", id, Metric.class);
+		if (revision != asset.revision()) throw Metadata.conflict();
+		validate(actor, id, asset.body().draft());
+		return asset.body();
 	}
 
 	Asset<Metric> edit(Actor actor, Edit edit) {

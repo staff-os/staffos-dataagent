@@ -516,6 +516,26 @@ def verify_metric_tree(call):
     assert price["effect"] == 13125000 and quantity["effect"] == -28125000
     assert len(price["children"][0]["children"][0]["children"][0]["labels"]) == 2
     print("自定义量价净额、重复依赖、公式与两层业务维度逐级对平，越权和旧批次拒绝通过")
+    code = product.split("@")[0]
+    spec = dict(name="量价实收", aliases=[], meaning="试算扣退款口径", unit="分", dataset="sales",
+                version=1, op="SUBTRACT", left="PAID@1", right="REFUND@1")
+    saved = call("metrics/edit", dict(action="submit", id=code, revision=2, spec=spec), "manager")
+    trial = dict(id=code, revision=saved["revision"], group="region", filters={}, time=q["time"], start=q["start"], end=q["end"])
+    before = call("metrics", sid="manager")
+    compared = call("metrics/trial", trial, "reviewer")
+    assert compared["draft"]["total"]["value"] == 80000000
+    assert compared["published"]["total"]["value"] == 90000000
+    assert compared["draft"]["batch"] == compared["published"]["batch"] == batch
+    assert len(compared["draft"]["rows"]) == 2
+    assert call("metrics/trial", dict(trial, filters={"region":"华东"}), "manager")["draft"]["total"]["value"] == 35000000
+    call("metrics/trial", dict(trial, revision=2), "manager", 409)
+    call("metrics/trial", dict(trial, filters={"region":"华南"}), "manager", 403)
+    call("metrics/trial", dict(trial, sql="invalid"), "manager", 400)
+    call("metrics/trial", trial, "member", 403)
+    call("explore", dict(q, metric=code+"@0"), "manager", 403)
+    assert before == call("metrics", sid="manager")
+    assert tree(product)["value"] == 90000000
+    print("同批次试算、新旧口径差额、范围校验和草稿隔离通过")
 
 
 def verify_studies(call):
@@ -613,6 +633,9 @@ def verify_dialog(call):
     used=ask("上周结算贡献额按区域拆分")
     assert used["citation"]["metric"]=="NET@2" and used["citation"]["source"]=="财务规则"
     assert used["result"]["total"]["value"]==80000000
+    taken=dict(name="测试知识重名",aliases=["结算贡献额"],meaning="禁止覆盖知识词条",unit="分",
+               dataset="sales",version=1,op="SUM",field="amount_cents")
+    call("metrics/edit",dict(action="save",revision=0,spec=taken),"manager",409)
     dup=call("guides/submit",entry,"manager")
     call("guides/review",dict(approval,id=dup["id"]),"reviewer",409)
     call("guides/review",dict(approval,revision=2,status="DISABLED"),"reviewer")

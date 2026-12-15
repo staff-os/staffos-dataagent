@@ -1,10 +1,10 @@
 # 叠加在 compose.yaml 后，使用已核验的本地镜像。
 services:
   analytics-api:
-    image: staffos-dataagent-api:1.13.0
+    image: staffos-dataagent-api:1.14.0
     build: !reset null
     pull_policy: never
   analytics-web:
-    image: staffos-dataagent-web:1.13.0
+    image: staffos-dataagent-web:1.14.0
     build: !reset null
     pull_policy: never

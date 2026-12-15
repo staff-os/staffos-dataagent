@@ -15,6 +15,7 @@ import {
   type Query,
 } from './metrics'
 import SemanticDesigner from './catalog/SemanticDesigner.vue'
+import MetricTrial from './catalog/MetricTrial.vue'
 import FormulaTree from './catalog/FormulaTree.vue'
 import MetricLineage from './catalog/MetricLineage.vue'
 import MetricResult from './MetricResult.vue'
@@ -129,6 +130,12 @@ function formula(s: Spec) {
         label(s.field) +
         '）' +
         (s.filter ? ' · ' + label(s.filter) + ' = ' + (kind[s.equalsValue ?? ''] ?? s.equalsValue) : '')
+}
+function resetAccess() {
+  clear()
+  selected.value = undefined
+  directory.value = library.value = undefined
+  error.value = '试算范围或权限已变化，请重新进入指标中心。'
 }
 function clear() {
   editor.value = undefined
@@ -488,6 +495,8 @@ perform(load)
               ><button class="primary" @click="save('submit')">提交复核</button>
             </div>
           </fieldset>
+          <MetricTrial v-if="original && library.trial" :key="original.id+original.revision" :item="original"
+            :fields="fields(original.body.draft.dataset,original.body.draft.version)" :end="library.end" @revoked="resetAccess" />
           <fieldset v-if="original?.body.pending && library.review" :disabled="busy">
             <label>复核依据<input v-model.trim="note" placeholder="填写对账依据或退回原因" /></label>
             <div class="actions">

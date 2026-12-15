@@ -39,6 +39,11 @@ class MetricController {
 		return access.checked(request, actor -> assistant.suggest(actor, input));
 	}
 
+	@PostMapping("/metrics/trial")
+	Explorer.Comparison trial(@RequestBody Explorer.Trial input, HttpServletRequest request) {
+		return access.checked(request, actor -> explorer.trial(actor, input));
+	}
+
 	@PostMapping("/metrics/edit")
 	Object edit(@RequestBody Semantics.Edit edit, HttpServletRequest request) {
 		return write(request, actor -> semantics.edit(actor, edit));

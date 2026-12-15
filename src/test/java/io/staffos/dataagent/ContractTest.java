@@ -45,7 +45,7 @@ class ContractTest {
 				assertThat(entries.put(key, permission.get("code"))).isNull();
 			}
 		}
-		assertThat(entries.entrySet()).contains(Map.entry("GET /metrics", "analytics:metric:read"), Map.entry("POST /metrics/edit", "analytics:metric:edit"),
+		assertThat(entries.entrySet()).contains(Map.entry("GET /metrics", "analytics:metric:read"), Map.entry("POST /metrics/trial", "analytics:metric:trial"), Map.entry("POST /metrics/edit", "analytics:metric:edit"),
 			Map.entry("POST /metrics/suggest", "analytics:metric:suggest"), Map.entry("POST /metrics/review", "analytics:metric:publish"), Map.entry("POST /explore", "analytics:explore:run"));
 		assertThat(entries.entrySet()).contains(Map.entry("GET /dialog", "analytics:chat:history"), Map.entry("POST /dialog/ask", "analytics:chat:plan"),
 			Map.entry("POST /dialog/rate", "analytics:run:rate"));

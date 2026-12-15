@@ -3,7 +3,7 @@ product:
   key: analytics
   name: DataAgent 智能分析
   description: 销售周报、指标查询、区域与渠道下钻和智能问数
-  version: 1.13.0
+  version: 1.14.0
   productLine: DATA
   embedMode: iframe-sdk
   sort: 20
@@ -313,6 +313,11 @@ menus:
         type: API
         method: POST
         url: /studies/tree
+      - code: analytics:metric:trial
+        name: 试算指标草稿与核对生效口径
+        type: API
+        method: POST
+        url: /metrics/trial
 roleTemplates:
   - code: analytics:pilot_viewer
     name: 周报查看者
