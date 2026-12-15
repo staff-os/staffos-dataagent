@@ -465,6 +465,7 @@ init()
       :studies="!!info?.studies"
       @study="study"
       :jobs="!!info?.jobs"
+      :suggest="!!info?.actions.includes('metric:suggest') && info?.planner === 'llm'"
       v-else-if="section === 'metrics' && info?.metricsCenter"
     />
     <DataCenter

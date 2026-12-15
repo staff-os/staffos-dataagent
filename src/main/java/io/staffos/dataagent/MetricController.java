@@ -14,8 +14,10 @@ class MetricController {
 	private final StaffAccess access;
 	private final Metadata meta;
 	private final Explorer explorer;
+	private final SemanticAssistant assistant;
 
-	MetricController(Semantics semantics, StaffAccess access, Metadata meta, Explorer explorer) {
+	MetricController(Semantics semantics, StaffAccess access, Metadata meta, Explorer explorer, SemanticAssistant assistant) {
+		this.assistant = assistant;
 		this.semantics = semantics;
 		this.access = access;
 		this.meta = meta;
@@ -30,6 +32,11 @@ class MetricController {
 	@GetMapping("/metrics")
 	Semantics.Library list(HttpServletRequest request) {
 		return access.checked(request, semantics::library);
+	}
+
+	@PostMapping("/metrics/suggest")
+	Object suggest(@RequestBody SemanticAssistant.Input input, HttpServletRequest request) {
+		return access.checked(request, actor -> assistant.suggest(actor, input));
 	}
 
 	@PostMapping("/metrics/edit")

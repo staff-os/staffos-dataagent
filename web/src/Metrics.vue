@@ -14,10 +14,11 @@ import {
   type Spec,
   type Query,
 } from './metrics'
+import SemanticDesigner from './catalog/SemanticDesigner.vue'
 import MetricLineage from './catalog/MetricLineage.vue'
 import MetricResult from './MetricResult.vue'
 
-const props = defineProps<{ jobs: boolean; dataset: string; studies: boolean }>()
+const props = defineProps<{ suggest: boolean; jobs: boolean; dataset: string; studies: boolean }>()
 const scopeDataset = ref(props.dataset)
 interface Job {
   id: string
@@ -166,6 +167,12 @@ async function load() {
   library.value = lib
   directory.value = dir
 }
+const designing=ref(false)
+function adopt(s:Spec) {
+  edit()
+  editor.value={...s,unit:s.unit==='待确认'?'':s.unit}
+  aliases.value=s.aliases.join('，')
+}
 function edit(a?: Asset<Draft>) {
   clear()
   original.value = a
@@ -261,12 +268,14 @@ perform(load)
         <template v-else
           ><button v-if="scopeDataset" @click="scopeDataset = ''">清除数据集筛选 ×</button
           ><input type="search" placeholder="搜索指标或术语" v-model="filter" />
+          <button v-if="suggest && library?.edit && datasets.length" @click="designing=!designing">智能语义</button>
           <button v-if="library?.edit && datasets.length" class="primary" @click="edit()">
             新建指标
           </button></template
         >
       </div>
     </div>
+    <SemanticDesigner v-if="!selected && designing && suggest && library?.edit && directory" :models="directory.modelDefinitions" :scope="scopeDataset" @adopt="adopt" @close="designing=false"/>
     <p v-if="error && !editor" role="alert">{{ error }}</p>
     <p v-if="notice" role="status">{{ notice }}</p>
     <p v-if="busy">正在加载…</p>

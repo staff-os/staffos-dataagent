@@ -41,6 +41,7 @@ class Fixture(BaseHTTPRequestHandler):
                 "data:manage",
                 "metric:read",
                 "metric:edit",
+                "metric:suggest",
                 "metric:publish",
                 "explore:run",
                 "chat:plan",
@@ -93,11 +94,16 @@ class Fixture(BaseHTTPRequestHandler):
         assert not self.headers.get("X-Platform-User-Id")
         request = json.loads(body)
         assert request["model"] in ("fixture-model", "fixture-2")
-        if request["model"] == "fixture-2":
+        if request["model"] == "fixture-2" and "指标设计师" not in request["messages"][0]["content"]:
             assert "严禁扩大地域范围" in request["messages"][0]["content"]
         assert request["chat_template_kwargs"] == {"enable_thinking": False}
         prompt = request["messages"][1]["content"]
         context = json.loads(prompt)
+        if "columns" in context:
+            assert not any(w in prompt for w in ("tenantId", "userId", "amount_cents", "35000000"))
+            items = [dict(index=c["index"], name="示例合计", aliases=["示例总额"], meaning="汇总所有可见流水",
+                          unit="分", op="SUM") for c in context["columns"]]
+            return self.reply({"usage":{"total_tokens":210},"choices":[{"message":{"content":json.dumps({"items":items})}}]})
         if "options" in context:
             assert not any(w in prompt for w in ("tenantId", "userId", "batch", "amount_cents", "35000000"))
             question = context["question"]

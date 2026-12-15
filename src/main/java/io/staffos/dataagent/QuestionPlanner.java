@@ -50,26 +50,35 @@ class QuestionPlanner {
 	}
 
 	tools.jackson.databind.JsonNode complete(SalesScope scope, String instructions, Object input) {
+		return invoke(scope, instructions, input, false);
+	}
+
+	tools.jackson.databind.JsonNode generate(SalesScope scope, String instructions, Object input) {
+		return invoke(scope, instructions, input, true);
+	}
+
+	private tools.jackson.databind.JsonNode invoke(SalesScope scope, String instructions, Object input, boolean semantic) {
+		int limit = semantic ? 1200 : 256;
 		var selected = models.current(scope.tenantId());
-		if ("strict-v2".equals(selected.prompt())) instructions += "\n仅在明确指定指标或存在可继承条件时解析。严禁扩大地域范围，含糊时必须请求澄清。";
+		if (!semantic && "strict-v2".equals(selected.prompt())) instructions += "\n仅在明确指定指标或存在可继承条件时解析。严禁扩大地域范围，含糊时必须请求澄清。";
 		var messages = List.of(Map.of("role", "system", "content", instructions), Map.of("role", "user", "content", mapper.writeValueAsString(input)));
 		var body = new HashMap<String, Object>();
 		body.put("model", selected.name());
 		body.put("messages", messages);
 		body.put("temperature", 0);
-		body.put("max_tokens", 256);
+		body.put("max_tokens", limit);
 		body.put("response_format", Map.of("type", "json_object"));
 		// 仅向明确支持该扩展的服务发送开关，给结构化计划保留输出额度。
 		if (disableThinking) {
 			body.put("chat_template_kwargs", Map.of("enable_thinking", false));
 		}
-		var request = HttpRequest.newBuilder(config.endpoint()).timeout(Duration.ofSeconds(12)).header("Content-Type", "application/json")
+		var request = HttpRequest.newBuilder(config.endpoint()).timeout(Duration.ofSeconds(semantic ? 36 : 12)).header("Content-Type", "application/json")
 			.POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body)));
 		if (config.key() != null && !config.key().isBlank()) request.header("Authorization", "Bearer " + config.key());
 		// 根据实际请求字节数及最大输出量预留预算，供应商未返回消耗时保留待核对项。
-		var requestId = budget.reserve(scope, mapper.writeValueAsBytes(body).length + 256L);
+		var requestId = budget.reserve(scope, mapper.writeValueAsBytes(body).length + (long) limit);
 		long start = System.nanoTime();
-		String operation = selected.name() + "/" + selected.prompt();
+		String operation = selected.name() + "/" + (semantic ? "semantic-v1" : selected.prompt());
 		tools.jackson.databind.JsonNode response;
 		try {
 			response = remote.send(request.build(), false);
