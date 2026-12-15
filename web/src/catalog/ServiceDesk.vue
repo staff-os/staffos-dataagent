@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, watch, onMounted, onUnmounted } from 'vue'
 import { api, ApiError } from '../sales'
 import type { Directory } from '../data'
 
@@ -9,9 +9,29 @@ const labels = {REVIEW:'待复核',READY:'已启用',WAITING:'等待上游',RUNN
 type Phase=keyof typeof labels
 type Policy={ minutes:number; days:number; dateField:string|null; minRows:number; uniqueField:string|null; required:string[] }
 type Plan={ id:string; version:number; name:string; phase:Phase; policy:Policy; upstream?:string; applicant:number; reviewer?:number;
-  regions:string[]; channels:string[]; fields:string[]; next?:string; success?:string; message:string; failures:number }
+  regions:string[]; channels:string[]; fields:string[]; next?:string; success?:string; acknowledged?:string; acknowledgedBy?:number; message:string; failures:number }
 type Row={ ref:string; revision:number; plan:Plan; approve:boolean; control:boolean }
 type Event={ time:string; actor:number; phase:Phase; message:string }
+type Health={alerts:number;access:{state:'VALID'|'STALE'|'MISSING'|'DENIED';checked?:string;permitted:boolean;review:boolean;otherReviewer:boolean}}
+const health=ref<Health>()
+const accessLabels={VALID:'已核验',STALE:'授权信息已过期',MISSING:'未连接授权服务',DENIED:'当前身份不可用于后台调度'}
+let runId=0, timer:number|undefined
+async function monitor(){
+  const request=++runId
+  try{
+    const status=await api<Health>('data/accelerate',{action:'serviceStatus',version:0})
+    if(request===runId)health.value=status
+  }catch(e){
+    if(request!==runId)return
+    health.value=undefined
+    if(e instanceof ApiError&&[401,403].includes(e.status))emit('revoked')
+  }
+}
+onMounted(()=>{
+  monitor()
+  timer=window.setInterval(()=>{if(!busy.value&&!document.hidden)monitor()},30000)
+})
+onUnmounted(()=>{runId++;window.clearInterval(timer)})
 const defaults=():Policy=>({ minutes:30,days:1,dateField:null,minRows:1,uniqueField:null,required:[] })
 const draft=ref(defaults()), target=ref(''), parent=ref<string|null>(null)
 const rows=ref<Row[]>([]), history=ref<Event[]>([]), inspected=ref('')
@@ -51,6 +71,7 @@ async function act(action:string,row?:Row) {
       reset()
     }
     rows.value=await api<Row[]>('data/accelerate',{ action:'serviceList',version:0 })
+    await monitor()
   } catch(e) {
     const code=e instanceof ApiError?e.status:0
     if(code===403||code===401){rows.value=[];emit('revoked');return}
@@ -65,12 +86,22 @@ watch(expanded,v=>{if(v) act('serviceList')})
     <div class="toolrow">
       <button :aria-expanded="expanded" @click="expanded=!expanded">{{expanded?'收起后台调度':'后台调度'}}</button>
       <span>双人复核后按版本定时刷新，不依赖在线会话</span>
+      <button v-if="health?.alerts" class="warn" aria-live="polite" @click="expanded?act('serviceList'):expanded=true">{{health.alerts}} 项告警待确认</button>
+      <span v-if="health&&!health.access.permitted" class="warn">{{accessLabels[health.access.state]}}</span>
       <template v-if="expanded">
         <button :disabled="busy" @click="act('serviceList')">刷新任务</button>
         <button class="primary" :disabled="busy||!available.length" @click="editing=!editing">{{editing?'取消申请':'新建服务任务'}}</button>
       </template>
     </div>
     <template v-if="expanded">
+      <div class="authority" aria-label="StaffOS 调度授权">
+        <template v-if="health"><b>StaffOS · {{accessLabels[health.access.state]}}</b> · {{stamp(health.access.checked)}}
+          <p v-if="!health.access.permitted" class="warn">暂不能提交或批准任务。请核对平台许可、初始化名单和授权同步状态。</p>
+          <p v-else-if="!health.access.otherReviewer" class="warn">当前没有另一位可复核的发布人。可查看和填写申请，暂不能提交。</p>
+          <p v-else>已具备独立复核条件。调岗、撤权或授权信息超时后会阻止任务取数。</p>
+        </template>
+        <span v-else>尚未核实调度权限，请刷新任务。</span>
+      </div>
       <p v-if="error" role="alert">{{error}}</p>
       <p v-if="busy" role="status">正在处理…</p>
       <fieldset v-if="editing" :disabled="busy">
@@ -93,7 +124,7 @@ watch(expanded,v=>{if(v) act('serviceList')})
           <input type="checkbox" v-model="draft.required" :value="f.key" :disabled="draft.required.length>=16&&!draft.required.includes(f.key)"/>{{f.name}}
         </label></div>
         <p>按当前账号的数据范围申请。上游产生新批次后才能执行依赖任务。服务快照仅供版本、行列范围一致且具备预览和加速权限的用户使用。</p>
-        <button class="primary" :disabled="!model" @click="act('serviceSubmit')">提交服务任务</button>
+        <button class="primary" :disabled="!model||!health?.access.permitted||!health.access.otherReviewer" @click="act('serviceSubmit')">提交服务任务</button>
       </fieldset>
       <p v-if="!busy&&!rows.length&&!error">暂无可见服务任务。个人计划仍在各模型的物化加速中管理。</p>
       <article v-for="r in rows" :key="r.ref">
@@ -103,6 +134,12 @@ watch(expanded,v=>{if(v) act('serviceList')})
           <button :disabled="busy" @click="act('serviceHistory',r)">执行与审批记录</button>
         </div>
         <p>{{r.plan.message}} · 上次成功 {{stamp(r.plan.success)}} · 下次执行 {{stamp(r.plan.next)}}</p>
+        <div v-if="r.plan.phase==='BLOCKED'||r.plan.phase==='RETRY'" class="incident">
+          <b>{{r.plan.phase==='BLOCKED'?'需修复并重新复核':'系统将自动重试'}} · {{r.plan.failures}} 次异常</b>
+          <p v-if="r.plan.acknowledged">由 {{r.plan.acknowledgedBy}} 在 {{stamp(r.plan.acknowledged)}} 确认</p>
+          <button v-else-if="r.control" :disabled="busy" @click="act('serviceAcknowledge',r)">确认告警</button>
+          <p>确认仅记录处理人，不会恢复任务或改变重试时间。</p>
+        </div>
         <details :open="r.plan.phase==='REVIEW'">
           <summary>范围与质量规则 · 申请人 {{r.plan.applicant}} · 复核人 {{r.plan.reviewer??'—'}}</summary>
           <p>{{r.plan.regions.join('、')}} / {{r.plan.channels.join('、')}} · {{r.plan.fields.join('、')}}</p>
@@ -112,7 +149,7 @@ watch(expanded,v=>{if(v) act('serviceList')})
           <p v-for="(h,i) in history" :key="i">{{stamp(h.time)}} · {{h.actor===-1?'服务':h.actor}} · {{labels[h.phase]}} · {{h.message}}</p>
         </div>
         <div class="toolrow">
-          <button v-if="r.approve&&r.plan.phase==='REVIEW'" class="primary" :disabled="busy" @click="act('serviceApprove',r)">复核并启用</button>
+          <button v-if="r.approve&&r.plan.phase==='REVIEW'" class="primary" :disabled="busy||!health?.access.review" @click="act('serviceApprove',r)">复核并启用</button>
           <button v-if="r.control&&['READY','RETRY','WAITING'].includes(r.plan.phase)" :disabled="busy" @click="act('serviceRun',r)">立即执行</button>
           <button v-if="r.control&&r.plan.phase!=='PAUSED'" :disabled="busy" @click="act('servicePause',r)">撤销任务</button>
         </div>
@@ -121,6 +158,9 @@ watch(expanded,v=>{if(v) act('serviceList')})
   </section>
 </template>
 <style scoped>
+.authority,.incident{padding:10px 14px;background:#f0f7f6;border-left:3px solid #368974;margin-block:12px;line-height:1.6}
+.incident{background:#fff6e8;border-color:#b15c13;color:#84390a}
+.incident button{margin-left:14px}
 .service-desk { border:1px solid var(--border); background:var(--paper); padding:14px; margin-block:14px; border-radius:10px; font-size:13px; overflow-wrap:anywhere; color:#435d71 }
 .toolrow { display:flex; align-items:center; flex-wrap:wrap; gap:10px }
 fieldset,article { margin:14px 0 0; padding:14px 0 0; border:none; border-top:1px solid var(--border); min-width:0 }

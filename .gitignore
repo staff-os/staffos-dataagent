@@ -18,3 +18,5 @@ connect-server.cmd
 docs/analytics/portal-14-60.md
 docs/analytics/server-qwen3.md
 docs/review/
+
+.iam-view/

@@ -1,0 +1,10 @@
+# 产品只读取最小授权结果，不获得平台内部令牌。
+services:
+  analytics-api:
+    volumes:
+      - type: bind
+        source: ${IAM_VIEW_DIR:-./.iam-view}
+        target: /run/staffos-access
+        read_only: true
+        bind:
+          create_host_path: false

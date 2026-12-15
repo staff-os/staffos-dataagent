@@ -14,8 +14,10 @@ import tools.jackson.databind.ObjectMapper;
 class ServiceIdentity {
 	private final DataSettings.Settings config;
 	private final ObjectMapper mapper;
+	private final SchedulingAccess permissions;
 
-	ServiceIdentity(DataSettings.Settings config, ObjectMapper mapper) {
+	ServiceIdentity(DataSettings.Settings config, ObjectMapper mapper, SchedulingAccess permissions) {
+		this.permissions = permissions;
 		this.config = config;
 		this.mapper = mapper;
 	}
@@ -31,6 +33,7 @@ class ServiceIdentity {
 	// 独立的内部身份仅可为一份已批准的模型生成快照，无平台会话、管理权限或通用查询权限。
 	Actor worker(long tenant, ServiceSchedules.Plan p) {
 		if (p.reviewer() == null || p.reviewer() == p.applicant()) throw SalesScope.denied();
+		permissions.check(tenant,p);
 		for (long uid : List.of(p.applicant(), p.reviewer())) {
 			var scope = limits(tenant, uid);
 			if (!scope.regions().containsAll(p.regions()) || !scope.channels().containsAll(p.channels())) throw SalesScope.denied();

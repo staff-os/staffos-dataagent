@@ -1,0 +1,30 @@
+# 在平台信任域作为独立 Compose 项目运行。切勿合入分析产品的配置文件。
+services:
+  projector:
+    image: ${IAM_PROJECTOR_IMAGE:-python:3.12-slim}
+    restart: unless-stopped
+    user: "10002:10001"
+    command: ["python", "-B", "/app/iam_projection.py"]
+    environment:
+      IAM_ORIGIN: ${IAM_ORIGIN:-http://platform-iam:20010}
+      PLATFORM_INTERNAL_TOKEN: ${PLATFORM_INTERNAL_TOKEN:?仅由平台维护人员注入内部令牌}
+    networks: [platform]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 32
+    mem_limit: 128m
+    volumes:
+      - ./iam_projection.py:/app/iam_projection.py:ro
+      - ${IAM_POLICY_FILE:?只读初始化名单路径}:/policy.json:ro
+      - ${IAM_VIEW_DIR:?仅授权投影目录}:/out
+    healthcheck:
+      test: ["CMD", "python", "-B", "/app/iam_projection.py", "--health"]
+      interval: 10s
+      timeout: 4s
+      retries: 4
+      start_period: 30s
+networks:
+  platform:
+    external: true
+    name: ${IAM_NETWORK:-platform_net}

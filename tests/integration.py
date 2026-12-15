@@ -318,7 +318,7 @@ def verify_center(call, slow_test, sql):
     print("连接引用、版本并发、发布、权限继承与个人停用验证通过")
 
 
-def verify_file_connection(call, sql):
+def verify_file_connection(call, sql, origin):
     def form(region="华东", content="金额,日期\n42,2026-12-09"):
         boundary = "--dataagent-source-fixture"
         parts = [
@@ -473,6 +473,11 @@ def verify_file_connection(call, sql):
     base = dict(minutes=15,dateField=None,days=1,minRows=1,required=["cents"],uniqueField=None)
     def parent(action,rev,sid="manager",expected=200,**opts):
         return call("data/accelerate",dict(action=action,id=parent_id,version=1,revision=rev,**opts),sid,expected)
+    def status():
+        return call("data/accelerate",dict(action="serviceStatus",version=0),"manager")
+    def latest():
+        return next(r for r in call("data/accelerate",dict(action="serviceList",version=0),"manager") if r["ref"]==parent_id+"@1")
+    assert status()["access"]["permitted"] and status()["access"]["otherReviewer"]
     parent("serviceSubmit",0,expected=400,policy=base,upstream=parent_id+"@1")
     parent("serviceSubmit",0,"member",403,policy=base)
     assert parent("serviceSubmit",0,policy=base)["plan"]["phase"]=="REVIEW"
@@ -489,7 +494,12 @@ def verify_file_connection(call, sql):
     accelerate("serviceApprove","reviewer",revision=1)
     waiting=accelerate("serviceRun",revision=2)
     assert waiting["plan"]["phase"]=="WAITING"
-    complete = parent("serviceRun",failure["revision"])
+    assert status()["alerts"]==1
+    ack=parent("serviceAcknowledge",failure["revision"])
+    assert ack["plan"]["acknowledgedBy"]==103 and ack["plan"]["next"]==failure["plan"]["next"]
+    assert status()["alerts"]==0
+    parent("serviceAcknowledge",ack["revision"],expected=409)
+    complete = parent("serviceRun",ack["revision"])
     assert complete["plan"]["phase"]=="READY" and complete["plan"]["success"],complete
     assert call("explore",query,"manager")["batch"]
     child=accelerate("serviceRun",revision=waiting["revision"])
@@ -498,6 +508,51 @@ def verify_file_connection(call, sql):
     accelerate("servicePause", revision=child["revision"])
     assert not call("explore",combined,"manager")["batch"]
     print("服务任务双人复核、失败重试、上游依赖、快照使用与撤销通过")
+    if "--timer" in sys.argv:
+        sql("REVOKE SELECT ON join_sample_v FROM reader;")
+        try:
+            failed=parent("serviceRun",complete["revision"])
+            assert failed["plan"]["phase"]=="RETRY"
+        finally:
+            sql("GRANT SELECT ON join_sample_v TO reader;")
+        start=time.monotonic()
+        while time.monotonic()-start<95 and latest()["plan"]["phase"]!="READY":
+            time.sleep(1)
+        assert latest()["plan"]["phase"]=="READY" and latest()["plan"]["success"]!=complete["plan"]["success"]
+        print("自动重试实测等待秒数",round(time.monotonic()-start,1))
+    def change(action):
+        with urlopen(Request(origin+"/fixture/"+action+"-reviewer",data=b"")) as response:
+            assert json.load(response)["ok"]
+    change("pause")
+    assert not call("explore",query,"manager")["batch"]
+    for _ in range(20):
+        if latest()["plan"]["phase"]=="BLOCKED":
+            break
+        time.sleep(0.5)
+    blocked=latest()
+    assert blocked["plan"]["phase"]=="BLOCKED" and status()["alerts"]==1
+    change("restore")
+    assert not call("explore",query,"manager")["batch"]
+    assert latest()["plan"]["phase"]=="BLOCKED"
+    from sidebar import navigate
+    with sync_playwright() as driver:
+        browser = driver.chromium.launch()
+        page = browser.new_page(viewport={"width":1440,"height":930})
+        page.context.add_cookies([dict(name="STAFFOS_SID",value="manager",url=origin)])
+        page.goto(origin+"/apps/analytics/")
+        navigate(page,"数据模型")
+        desk=page.locator(".service-desk")
+        desk.get_by_role("button",name="1 项告警待确认").click()
+        expect(desk.locator(".incident")).to_contain_text("需修复并重新复核")
+        expect(desk.locator(".authority")).to_contain_text("已核验")
+        page.screenshot(path="target/authorization-event.png", animations="disabled")
+        desk.get_by_role("button",name="确认告警",exact=True).click()
+        expect(desk.locator(".incident")).to_contain_text("由 103")
+        browser.close()
+    reapply=parent("serviceSubmit",latest()["revision"],policy=base)
+    active=parent("serviceApprove",reapply["revision"],"reviewer")
+    assert parent("serviceRun",active["revision"])["plan"]["success"]
+    print("平台许可收回、授权自动阻断、恢复不复用、告警确认与重新审批通过")
     refreshed = accelerate("refresh")
     assert refreshed["batch"] != generation["batch"]
     after = call("explore", combined, "manager")
@@ -1429,6 +1484,7 @@ def integration(directory, benchmark=None, rollup=False, offline=False):
     Path(directory, "policy.json").write_text(json.dumps(policy), encoding="utf8")
     Path(directory, "api.env").write_text(
         f"""DATAAGENT_GATEWAY=http://fixture:8080
+DATAAGENT_SERVICE_INTERVAL_MS=2000
 DATAAGENT_ORIGIN={origin}
 DATAAGENT_URL=jdbc:postgresql://warehouse:5432/postgres
 DATAAGENT_USERNAME=reader
@@ -1655,7 +1711,7 @@ DATAAGENT_DIRECT_TARGETS=POSTGRESQL@warehouse:5432/postgres
         verify_direct_connection(call, password, sql, origin)
         verify_intake(call, sql, origin)
         verify_preparation(call, sql, origin)
-        verify_file_connection(call, sql)
+        verify_file_connection(call, sql, origin)
         verify_metric_tree(call)
         if rollup:
             restart_test(call)

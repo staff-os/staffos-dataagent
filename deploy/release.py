@@ -11,7 +11,7 @@ import tarfile
 import tempfile
 from zipfile import ZipFile
 
-VERSION = "1.24.0"
+VERSION = "1.25.0"
 LABEL = "StaffOS-DataAgent-" + VERSION + "-linux-amd64"
 FILES = [
     "compose.yaml",
@@ -19,6 +19,9 @@ FILES = [
     "deploy/model.yaml",
     "deploy/offline-meta.yaml",
     "deploy/staffos.yaml",
+    "deploy/iam-projector.yaml",
+    "deploy/iam_projection.py",
+    "deploy/scheduling-access.yaml",
     "deploy/connections.yaml",
     "deploy/connections.example.json",
     "deploy/policy.example.json",

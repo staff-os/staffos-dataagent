@@ -5,9 +5,9 @@
 交付包面向 Linux amd64 和支持 !reset 的 Docker Compose。压缩包外的 .sha256 文件校验整个包，解压目录中的 SHA256SUMS 校验每一项。仅在受信任的构建机运行打包脚本。部署包中不含用户配置、凭据或业务数据。
 
 ```sh
-sha256sum -c StaffOS-DataAgent-1.24.0-linux-amd64.tar.gz.sha256
-tar -xzf StaffOS-DataAgent-1.24.0-linux-amd64.tar.gz
-cd StaffOS-DataAgent-1.24.0-linux-amd64
+sha256sum -c StaffOS-DataAgent-1.25.0-linux-amd64.tar.gz.sha256
+tar -xzf StaffOS-DataAgent-1.25.0-linux-amd64.tar.gz
+cd StaffOS-DataAgent-1.25.0-linux-amd64
 sha256sum -c SHA256SUMS
 docker load -i images.tar
 docker compose -f compose.yaml -f deploy/offline.yaml config --quiet
@@ -31,7 +31,7 @@ docker compose ps
 设置与部署一致的 COMPOSE_FILE 和项目名称，运行 `bash deploy/backup.sh /受控备份目录`。脚本在独立元数据库执行 pg_dump，检查归档目录后生成校验文件。按组织要求加密并限制备份目录访问。库含用户编号、权限、资产定义、历史和运行日志，勿上传公共仓库。分开管理只读分析库和密钥文件的备份。
 
 ```sh
-export RESTORE_IMAGE=staffos-dataagent-postgres:1.24.0
+export RESTORE_IMAGE=staffos-dataagent-postgres:1.25.0
 bash deploy/verify-restore.sh /受控备份目录/dataagent-时间戳.dump
 ```
 
@@ -56,3 +56,26 @@ bash deploy/verify-restore.sh /受控备份目录/dataagent-时间戳.dump
 - `python tests/benchmark.py 1800` 与 `python tests/benchmark.py 1800 --rollup` 分别运行明细和预汇总对照。使用 100 万合成事件，20 个隔离账号循环执行结构化查询和两张看板接口，每个用户每秒至多发起一次请求。前 3 次为该用户的冷访问，之后为持续访问。测量 HTTP 响应时间和错误数，不包括浏览器绘制。每 30 秒写入 target/performance*.json。计时结束后独立复算 10 项内置指标在两周、四个区域与渠道组合及合计上的 100 个数值。模型服务另用[问数评测](dialog.md)验证，不对共享推理服务施加并发压测。
 - 压测过程中查找对应临时项目的模拟网关本机端口，执行 `python tests/browser_perf.py 端口号`。脚本用 Chromium 依次模拟 20 个已登录账号，等待应用首页就绪后分别打开两张看板，测量点击至图表可见的时间。输出为 target/browser-perf.json。请勿将测试身份用于共享网关。
 - 线上验收仍需业务部门核实实际指标、历史数据和试点用户授权，定期评估日志与元数据的保留周期，按组织要求归档。
+
+## 后台调度授权
+
+仅在 StaffOS 接入模式使用。平台管理员在平台信任域运行 `deploy/iam-projector.yaml`，单独的 Compose 项目无监听端口。分析服务不连接平台数据库，也不得接收内部令牌。平台预先准备受控的环境文件（含 PLATFORM_INTERNAL_TOKEN），将 IAM_NETWORK 和 IAM_ORIGIN 配置为平台内的受信网络与 IAM 地址。默认平台私网为 platform_net，跨主机使用 HTTPS。离线环境另外预装经审核的 Python 3.12 slim 镜像，可用 IAM_PROJECTOR_IMAGE 锁定仓库摘要。
+
+在发布包根目录执行。示例中的平台文件路径只供平台维护人员使用，勿将其复制到产品目录。初始化策略 .policy.json 为预先批准的账号清单，属组 10001 可读，拒绝重复身份。生产环境按最小需要分配申请和复核角色，每个租户至少两人。命令假设两个项目共用一台受控主机。
+
+```sh
+export IAM_POLICY_FILE="$PWD/.policy.json"
+export IAM_VIEW_DIR="$PWD/.iam-view"
+install -d -m0750 -o10002 -g10001 "$IAM_VIEW_DIR"
+docker compose --env-file /secure/platform.env -p staffos-analytics-access -f deploy/iam-projector.yaml config --quiet
+docker compose --env-file /secure/platform.env -p staffos-analytics-access -f deploy/iam-projector.yaml up -d --wait --pull never
+# 这里应已设置上文的产品 COMPOSE_FILE，持久化时只在其末尾追加一次只读覆盖文件。
+export COMPOSE_FILE="${COMPOSE_FILE:?}:deploy/scheduling-access.yaml"
+docker compose config --quiet
+docker compose up -d --no-build --no-deps --wait analytics-api
+docker compose exec -T analytics-api sh -c 'test -r /run/staffos-access/entitlements.json && test ! -w /run/staffos-access/entitlements.json && test -z "$PLATFORM_INTERNAL_TOKEN"'
+```
+
+适配器只按初始化名单查询 IAM 上下文，上限 512 个身份、并发 6 个。使用独立输出目录和 0640 文件原子替换。只存租户、人员和主组织编号、管理与发布资格、核验和到期时间、随机授权标记。目录不可对外发布。同步耗时与失败会占用 75 秒有效期，部署前实测整轮延迟，保持时钟同步。更新以单文件挂载的策略、脚本或平台凭据时重建对应容器并检查健康状态。不要把授权结果备份回滚成较早版本。
+
+在工作台核实授权时间和独立复核资格。同步不可用时检查平台网络、时间、挂载组权限和适配器健康状态，日志只记录故障类别。授权过期时服务任务拒绝取数，个人会话与常规直查另行校验。处理恢复按[告警处置](data-center.md#调度撤权与告警处置)重新申请。回退到未校验动态授权的旧版前先撤销全部服务任务。验证用例见 `python3 tests/test_iam_projection.py` 和 `tests/integration.py --rollup --timer`。

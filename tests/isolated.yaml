@@ -1,6 +1,7 @@
 services:
   analytics-api:
     image: staffos-dataagent-api:integration
+    volumes: ["grants:/run/staffos-access:ro"]
     depends_on:
       warehouse:
         condition: service_healthy
@@ -24,7 +25,13 @@ services:
     networks: [analysis, browser]
     stop_grace_period: 1s
     ports: ["127.0.0.1:${FIXTURE_PORT:?仅供集成测试}:8080"]
-    volumes: ["./tests/fixture.py:/fixture.py:ro"]
+    volumes:
+      - ./tests/fixture.py:/fixture.py:ro
+      - ./deploy/iam_projection.py:/iam_projection.py:ro
+      - ${DATAAGENT_POLICY_FILE:?仅供合成授权测试}:/policy.json:ro
+      - grants:/out
+volumes:
+  grants:
 networks:
   browser:
     ipam:

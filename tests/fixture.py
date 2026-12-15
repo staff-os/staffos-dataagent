@@ -1,6 +1,11 @@
 """仅用于无外部网络的合成测试，模拟网关会话和模型协议。"""
 
 import http.client
+import os
+import threading
+import time
+from pathlib import Path
+from iam_projection import project
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -14,6 +19,7 @@ USERS.update({"load" + str(i): 201 + i for i in range(20)})
 class Fixture(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.0"
     revoked = False
+    staff_active = True
 
     def send_body(self, code, body, mime="application/json"):
         self.send_response(code)
@@ -24,8 +30,8 @@ class Fixture(BaseHTTPRequestHandler):
     def reply(self, body):
         self.send_body(200, json.dumps(body).encode())
 
-    def session(self, sid):
-        if self.headers.get("Cookie") != f"STAFFOS_SID={sid}" or self.headers.get("Authorization"):
+    def session(self, sid, internal=False):
+        if not internal and (self.headers.get("Cookie") != f"STAFFOS_SID={sid}" or self.headers.get("Authorization")):
             return self.send_error(400)
         if sid == "expired" or (sid == "revoke" and Fixture.revoked):
             return self.send_error(401)
@@ -74,7 +80,7 @@ class Fixture(BaseHTTPRequestHandler):
             perms.append("data:import")
         if sid == "missing":
             perms.remove("entry")
-        if sid in ("reviewer", "secondreview"):
+        if sid in ("reviewer", "secondreview") and (not internal or self.staff_active or sid!="reviewer"):
             perms.append("data:publish")
         data = {
             "user": {
@@ -163,6 +169,15 @@ class Fixture(BaseHTTPRequestHandler):
                         return self.send_error(503)
                     result={"structuredContent":{"source":"活动登记表","description":"本期有渠道活动，仍需核实覆盖范围。"}}
             return self.reply({"jsonrpc":"2.0","id":message["id"],"result":result})
+        if self.path.startswith("/internal/auth/users/"):
+            if self.headers.get("X-Platform-Internal-Token")!="fixture-only" or cookie:
+                return self.send_error(403)
+            uid=int(self.path.split("/")[4])
+            return self.session(next((s for s,u in USERS.items() if u==uid),"analyst"), True)
+        if self.path in ("/fixture/pause-reviewer", "/fixture/restore-reviewer") and self.command=="POST":
+            Fixture.staff_active=self.path.endswith("/restore-reviewer")
+            refresh()
+            return self.reply({"ok":True})
         if self.path == "/auth/me":
             return self.session(sid)
         if self.path == "/v1/chat/completions":
@@ -192,5 +207,20 @@ class Fixture(BaseHTTPRequestHandler):
     do_GET = do_POST = handle_api
 
 
+lock=threading.Lock()
+def refresh():
+    with lock:
+        project(Path("/policy.json"),Path("/out/entitlements.json"),"http://127.0.0.1:8080","fixture-only")
+
+
+def poll():
+    while True:
+        time.sleep(3)
+        refresh()
+
+
+os.chown("/out",0,10001)
+os.chmod("/out",0o2750)
+threading.Thread(target=poll,daemon=True).start()
 ThreadingHTTPServer.request_queue_size = 128
 ThreadingHTTPServer(("0.0.0.0", 8080), Fixture).serve_forever()
