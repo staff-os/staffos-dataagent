@@ -1,10 +1,12 @@
-import type { Asset } from './data'
+import type { Asset, FilterMode, RowFilter } from './data'
 export const ops = {
   SUM:'求和', COUNT:'非空计数', DISTINCT:'去重计数', MAX:'最大值', MIN:'最小值', AVG:'平均值',
   ADD:'相加', SUBTRACT:'相减', MULTIPLY:'相乘', DIVIDE:'相除', PERCENT:'百分比',
 }
 export type Op = keyof typeof ops
+export interface MetricConditions { mode: FilterMode; blocks: RowFilter[] }
 export interface Spec {
+  conditions?: MetricConditions
   name:string; aliases:string[]; meaning:string; unit:string; dataset:string; version:number
   op:Op; field:string|null; filter:string|null; equalsValue:string|null; left:string|null; right:string|null
 }

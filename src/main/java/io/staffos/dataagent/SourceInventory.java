@@ -100,7 +100,7 @@ class SourceInventory {
 		if (release == null || !visited.add(release.key())) return;
 		var spec = release.spec();
 		if (spec.field() != null) columns.computeIfAbsent(spec.field(), k -> new java.util.TreeSet<>()).add(label);
-		if (spec.filter() != null) columns.computeIfAbsent(spec.filter(), k -> new java.util.TreeSet<>()).add(label);
+		for (var key : MetricFilters.keys(spec)) columns.computeIfAbsent(key, k -> new java.util.TreeSet<>()).add(label);
 		trace(formulas.get(spec.left()), label, formulas, visited, columns);
 		trace(formulas.get(spec.right()), label, formulas, visited, columns);
 	}

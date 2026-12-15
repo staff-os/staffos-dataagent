@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { predicateText } from './metricFilters'
 import { computed } from 'vue'
 import { combined, key, ops, type Release, type Spec } from '../metrics'
 const props = defineProps<{ definition: Spec; releases: Release[]; editing?: string }>()
@@ -12,7 +13,7 @@ const tree = computed(() => {
       ' · ' +
       (spec.unit || '单位待填') +
       (spec.field && !combined(spec.op) ? ' · ' + spec.field : '') +
-      (spec.filter && !combined(spec.op) ? ' · ' + spec.filter + ' = ' + spec.equalsValue : '')
+      (!combined(spec.op) && (spec.filter || spec.conditions) ? ' · ' + predicateText(spec) : '')
     rows.push({ text, depth, detail })
     if (!combined(spec.op)) return
     for (const side of ['left', 'right'] as const) {

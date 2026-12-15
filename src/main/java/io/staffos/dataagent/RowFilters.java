@@ -55,7 +55,7 @@ final class RowFilters {
 		return new RowFilters(rule.mode(), ready);
 	}
 
-	private static Predicate<Object> predicate(Term term, Field field) {
+	static List<Object> constants(Term term, Field field) {
 		String family = Federation.family(field.type());
 		int n = term.values().size();
 		boolean valid = switch (term.op()) {
@@ -67,11 +67,19 @@ final class RowFilters {
 			case BETWEEN -> n == 2 && (family.equals("date") || family.equals("number"));
 		};
 		if (!valid) throw SalesPlan.invalid();
-		if (term.op() == Op.IS_NULL) return v -> v == null;
-		if (term.op() == Op.NOT_NULL) return v -> v != null;
+		if (n == 0) return List.of();
 		var constants = term.values().stream().map(v -> constant(family, v)).toList();
 		Object first = constants.get(0);
 		if (term.op() == Op.BETWEEN && compare(first, constants.get(1)) > 0) throw SalesPlan.invalid();
+		return constants;
+	}
+
+	private static Predicate<Object> predicate(Term term, Field field) {
+		var constants = constants(term,field);
+		if (term.op() == Op.IS_NULL) return v -> v == null;
+		if (term.op() == Op.NOT_NULL) return v -> v != null;
+		var first = constants.get(0);
+		var family = Federation.family(field.type());
 		// 与数据库的空值语义一致，不等于和排除列表也不会选中 NULL。
 		return value -> {
 			if (value == null) return false;

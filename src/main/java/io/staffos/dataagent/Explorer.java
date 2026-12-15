@@ -83,7 +83,7 @@ class Explorer {
 	private Checked prepare(Actor actor, Query q, Release metric, Map<String, Release> tree) {
 		var spec = metric.spec();
 		var definition = datasets.published(actor, spec.dataset(), spec.version());
-		if (!Semantics.hasFields(definition,tree)) throw SalesScope.denied();
+		if (!Semantics.hasFields(actor,definition,tree)) throw SalesScope.denied();
 		return validateConditions(actor, q, new Checked(metric, definition, tree, null));
 	}
 
@@ -153,6 +153,13 @@ class Explorer {
 	}
 
 	record Trial(String id, int revision, String group, Map<String, String> filters, String time, LocalDate start, LocalDate end) {
+	}
+
+	Map<String,Result> filterTrial(Actor actor, Query query, Release root, Map<String,Release> tree) {
+		var checked = prepare(actor,query,root,tree);
+		var values = new LinkedHashMap<String,Result>();
+		executeChecked(actor,query,values,checked,false);
+		return values;
 	}
 
 	record Comparison(Result draft, Result published, String reason) {
@@ -238,7 +245,7 @@ class Explorer {
 		if (ledger && q.time() != null && (!"posted_day".equals(q.time()) || q.start().isBefore(snapshot.previousStart())
 			|| q.end().isAfter(snapshot.endExclusive()) || prior != null && prior.start().isBefore(snapshot.previousStart()))) throw Metadata.conflict();
 		java.util.function.Supplier<Result> live = () -> {
-			boolean sumsOnly = tree.values().stream().allMatch(r -> r.spec().op().composite() || r.spec().op() == Op.SUM);
+			boolean sumsOnly = tree.values().stream().allMatch(r -> MetricFilters.canUseSums(r.spec(),definition.fields()));
 			java.util.function.BiFunction<Table, String, Result> calculate = (table, batch) -> {
 				var args = new HashMap<>(ScopedView.parameters(actor));
 				String where = " WHERE " + ScopedView.scope("");
@@ -259,7 +266,7 @@ class Explorer {
 					var buckets = ledgerWindow && ledger && !rollup && !direct && components == null
 						&& LedgerWindow.eligible(actor, table, snapshot, q, checked)
 						? cache.ledger.execute(actor, table, snapshot, q, checked, conditions, args)
-						: execute(table, q, prior, tree, conditions, args, summarized, components != null);
+						: execute(table, q, prior, tree, conditions, args, summarized, components != null, definition);
 					var policies = MetricRules.policies(definition,tree);
 					if (components != null) {
 						for (var r : tree.values()) {
@@ -284,7 +291,8 @@ class Explorer {
 	}
 
 	private static List<Bucket> execute(Table table, Query q, Interval prior, Map<String, Release> tree, String where, Map<String, Object> args,
-		boolean summarized, boolean keepComponents) {
+		boolean summarized, boolean keepComponents, Datasets.Definition definition) {
+		var columns = definition.fields().stream().collect(Collectors.toMap(Warehouse.Field::key,f -> f));
 		boolean hive = table.engine() == Warehouse.Engine.HIVE;
 		boolean clickhouse = table.engine() == Warehouse.Engine.CLICKHOUSE;
 		var formulas = new ArrayList<String>();
@@ -298,15 +306,14 @@ class Explorer {
 				case SUM -> "total_cents";
 				default -> throw SalesPlan.invalid();
 			} : table.quote(s.field());
-			if (s.filter() != null) {
-				String key = "cond" + formulas.size();
-				args.put(key, s.equalsValue());
-				column = "CASE WHEN " + table.quote(s.filter()) + "=:" + key + " THEN " + column + " END";
+			if (s.filtered()) {
+				String condition = MetricFilters.sql(s,table,columns,args,formulas.size());
+				column = "CASE WHEN " + condition + " THEN " + column + " END";
 			}
 			String agg = s.op() == Op.DISTINCT ? (clickhouse ? "uniqExact(" + column + ")" : "COUNT(DISTINCT " + column + ")")
 				: aggregate(s.op(), column, clickhouse);
 			if (summarized && s.op() == Op.COUNT) agg = "COALESCE(SUM(" + column + "),0)";
-			if (s.op() == Op.SUM && s.filter() != null) agg = "COALESCE(" + agg + ",0)";
+			if (s.op() == Op.SUM && s.filtered()) agg = "COALESCE(" + agg + ",0)";
 			formulas.add(agg + " AS v" + formulas.size());
 		}
 		String fields = String.join(",", formulas);

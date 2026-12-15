@@ -31,7 +31,7 @@ record UpgradeMapping(Actor actor, Map<String,Definition> models, Map<String,Rel
 
 	Step step(String part, Query query) {
 		var from = history.get(query.metric());
-		if (from == null || !Semantics.available(from,models,history,Set.of())) throw SalesScope.denied();
+		if (from == null || !Semantics.available(actor,from,models,history,Set.of())) throw SalesScope.denied();
 		var before = model(from);
 		Explorer.validateRange(actor,before,query);
 		var to = current.get(from.code());

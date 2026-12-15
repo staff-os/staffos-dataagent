@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { predicateText } from './metricFilters'
 import { computed } from 'vue'
 import type { Definition } from '../data'
 import { key, ops, type Library, type Release } from '../metrics'
@@ -45,7 +46,7 @@ const name = (k: string | null) => (k && all.value.get(k)?.spec.name) || k
           >{{ ops[row.item.spec.op] }} ·
           <template v-if="row.item.spec.field"
             >{{ dataset?.view }}.{{ row.item.spec.field }}
-            <b v-if="row.item.spec.filter"> · {{ row.item.spec.filter }} = {{ row.item.spec.equalsValue }}</b>
+            <b v-if="row.item.spec.filter || row.item.spec.conditions"> · {{ predicateText(row.item.spec,dataset?.fields) }}</b>
           </template>
           <template v-else
             >{{ name(row.item.spec.left) }} / {{ name(row.item.spec.right) }}（左、右输入）</template

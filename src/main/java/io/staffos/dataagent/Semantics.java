@@ -27,7 +27,15 @@ class Semantics {
 	}
 
 	record Spec(String name, List<String> aliases, String meaning, String unit, String dataset, int version,
-		Op op, String field, String filter, String equalsValue, String left, String right) {
+		Op op, String field, String filter, String equalsValue, String left, String right,
+		@com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+		MetricFilters.Conditions conditions) {
+		Spec(String name, List<String> aliases, String meaning, String unit, String dataset, int version,
+				Op op, String field, String filter, String equalsValue, String left, String right) {
+			this(name,aliases,meaning,unit,dataset,version,op,field,filter,equalsValue,left,right,null);
+		}
+
+		boolean filtered() { return filter!=null || conditions!=null; }
 	}
 
 	record Release(String code, int version, Spec spec, long author, long reviewer, String evidence) {
@@ -125,13 +133,13 @@ class Semantics {
 			for (var a : assets) {
 				var r = a.body().active();
 				if (r == null) continue;
-				if (available(r,visible,byKey,disabled)) releases.add(r);
+				if (available(actor,r,visible,byKey,disabled)) releases.add(r);
 				else unavailable.add(r.key());
 			}
 			for (var pin : meta.list(actor.tenant(),MetricVersions.PIN,MetricVersions.Retained.class)) {
 				var r = byKey.get(pin.id());
 				if (r == null) continue;
-				if (available(r,visible,byKey,disabled)) retained.add(r);
+				if (available(actor,r,visible,byKey,disabled)) retained.add(r);
 				else unavailable.add(r.key());
 			}
 		}
@@ -162,7 +170,7 @@ class Semantics {
 		}
 		var d = datasets.published(actor,r.spec().dataset(),r.spec().version());
 		var tree = dependencies(actor,r);
-		if (!hasFields(d,tree)) throw SalesScope.denied();
+		if (!hasFields(actor,d,tree)) throw SalesScope.denied();
 		return new Selected(r,d,tree);
 	}
 
@@ -189,7 +197,7 @@ class Semantics {
 		versions.check(actor.tenant(),tree.values());
 	}
 
-	static boolean available(Release root, Map<String,Definition> visible, Map<String,Release> byKey, Set<String> disabled) {
+	static boolean available(Actor actor, Release root, Map<String,Definition> visible, Map<String,Release> byKey, Set<String> disabled) {
 		var definition = visible.get(ref(root.spec()));
 		if (definition == null || !root.equals(byKey.get(root.key()))) return false;
 		Map<String, Release> tree = new LinkedHashMap<>();
@@ -199,13 +207,14 @@ class Semantics {
 			if (!ex.getStatusCode().is4xxClientError()) throw ex;
 			return false;
 		}
-		return java.util.Collections.disjoint(disabled,tree.keySet()) && hasFields(definition,tree);
+		return java.util.Collections.disjoint(disabled,tree.keySet()) && hasFields(actor,definition,tree);
 	}
 
-	static boolean hasFields(Definition definition, Map<String,Release> tree) {
+	static boolean hasFields(Actor actor, Definition definition, Map<String,Release> tree) {
 		var keys = definition.fields().stream().map(Field::key).collect(java.util.stream.Collectors.toSet());
 		return tree.values().stream().map(Release::spec)
-			.allMatch(s -> (s.field() == null || keys.contains(s.field())) && (s.filter() == null || keys.contains(s.filter())));
+			.allMatch(s -> (s.field() == null || keys.contains(s.field())) && keys.containsAll(MetricFilters.keys(s))
+				&& MetricFilters.permitted(actor,s));
 	}
 
 	private static void collect(java.util.function.Function<String,Release> fetch, Release r,
@@ -249,6 +258,7 @@ class Semantics {
 			if (g.status() == Guides.Status.PUBLISHED && g.article() != null && ref(s).equals(g.model())
 				&& g.article().terms().stream().anyMatch(words::contains)) conflicts.add("名称或同义词已被发布的业务词条使用");
 		}
+		MetricFilters.validate(actor,s,d.fields());
 		if (s.op().composite()) {
 			if (s.field() != null || s.filter() != null || s.equalsValue() != null || s.left()==null || s.right()==null) throw SalesPlan.invalid();
 			var allowed = lib.executable().map(Release::key).collect(java.util.stream.Collectors.toSet());
@@ -263,6 +273,7 @@ class Semantics {
 		}
 		var root = new Release(id, 0, s, actor.uid(), 0, "");
 		var tree = dependencies(actor, root);
+		if (!hasFields(actor,d,tree)) throw SalesScope.denied();
 		return MetricRules.assess(d,root,tree,current,conflicts);
 	}
 

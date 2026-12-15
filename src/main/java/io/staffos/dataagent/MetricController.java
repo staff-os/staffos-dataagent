@@ -14,8 +14,10 @@ class MetricController {
 	private final Explorer explorer;
 	private final SemanticAssistant assistant;
 	private final MetricVersions versions;
+	private final MetricFilterTrials filters;
 
-	MetricController(Semantics semantics, StaffAccess access, Metadata meta, Explorer explorer, SemanticAssistant assistant, MetricVersions versions) {
+	MetricController(Semantics semantics, StaffAccess access, Metadata meta, Explorer explorer, SemanticAssistant assistant, MetricVersions versions, MetricFilterTrials filters) {
+		this.filters = filters;
 		this.versions = versions;
 		this.assistant = assistant;
 		this.semantics = semantics;
@@ -39,7 +41,12 @@ class MetricController {
 		return access.checked(request, actor -> assistant.suggest(actor, input));
 	}
 
-	@PostMapping("/metrics/trial")
+	@PostMapping(value="/metrics/trial",params="filters=true")
+	MetricFilterTrials.Report conditions(@RequestBody MetricFilterTrials.Input input, HttpServletRequest request) {
+		return access.checked(request, actor -> filters.preview(actor,input));
+	}
+
+	@PostMapping(value="/metrics/trial",params="!filters")
 	Explorer.Comparison trial(@RequestBody Explorer.Trial input, HttpServletRequest request) {
 		return access.checked(request, actor -> explorer.trial(actor, input));
 	}

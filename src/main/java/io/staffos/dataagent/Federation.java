@@ -31,7 +31,8 @@ final class Federation {
 	static String family(String type) {
 		return switch (type.toUpperCase(Locale.ROOT)) {
 			case "VARCHAR", "CHARACTER VARYING", "TEXT", "NVARCHAR", "STRING", "VARCHAR2" -> "text";
-			case "NUMERIC", "DECIMAL", "INT", "INTEGER", "INT2", "INT4", "INT8", "BIGINT", "TINYINT", "SMALLINT" -> "number";
+			case "NUMERIC", "DECIMAL", "INT", "INTEGER", "INT2", "INT4", "INT8", "BIGINT", "TINYINT", "SMALLINT",
+				"INT16", "INT32", "INT64", "UINT8", "UINT16", "UINT32", "UINT64" -> "number";
 			case "DATE" -> "date";
 			default -> "";
 		};

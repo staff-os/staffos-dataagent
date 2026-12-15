@@ -1654,6 +1654,27 @@ def verify_operations(call):
     print("模型白名单、提示切换、任务归属和运行审计通过")
 
 
+def start_warehouse(compose, env_file):
+    # 并行验收可能抽到同一测试网段。仅重试 Docker 明确返回的地址冲突，其余故障直接上报。
+    attempted = set()
+    for attempt in range(6):
+        try:
+            run = compose("up", "-d", "--wait", "warehouse", stderr=subprocess.PIPE)
+            sys.stderr.write(run.stderr.decode("utf8", errors="replace"))
+            return
+        except subprocess.CalledProcessError as error:
+            message = (error.stderr or b"").decode("utf8", errors="replace")
+            sys.stderr.write(message)
+            if attempt == 5 or "pool overlaps" not in message.lower():
+                raise
+            settings = env_file.read_text(encoding="utf8").splitlines()
+            current = next(s for s in settings if s.startswith("FIXTURE_NET="))
+            attempted.add(int(current.partition("=")[2]))
+            new_subnet = secrets.choice(sorted(set(range(256)) - attempted))
+            settings[settings.index(current)] = f"FIXTURE_NET={new_subnet}"
+            env_file.write_text("\n".join(settings)+"\n", encoding="utf8")
+
+
 def integration(directory, benchmark=None, rollup=False, offline=False):
     root = Path(directory).relative_to(Path.cwd()).as_posix()
     Path(directory, "files").mkdir()
@@ -1870,7 +1891,7 @@ DATAAGENT_DIRECT_TARGETS=POSTGRESQL@warehouse:5432/postgres
 
     compose("config", "--quiet")
     try:
-        compose("up", "-d", "--wait", "warehouse")
+        start_warehouse(compose, Path(directory, "test.env"))
         seed = Path("src/main/resources/db/migration/V1__demo_ledger.sql").read_text(encoding="utf8")
         sql(
             seed
@@ -1929,6 +1950,9 @@ DATAAGENT_DIRECT_TARGETS=POSTGRESQL@warehouse:5432/postgres
             return benchmark(origin, sql)
         call = verify(origin)
         from version_checks import verify_versions
+        if "--metric-filters" in sys.argv:
+            from filter_checks import check_conditions
+            return check_conditions(call, origin, sql)
         if "--ledger-capacity" in sys.argv:
             from ledger_checks import verify_ledger_capacity
             return verify_ledger_capacity(call, origin, sql)

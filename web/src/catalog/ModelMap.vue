@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { Definition, Directory, Field } from '../data'
+import { predicateKeys } from './metricFilters'
 import { formulaText, references } from './calculate'
 import { key, type Library, type Release } from '../metrics'
 
@@ -69,9 +70,10 @@ const paths = computed(() => {
     const spec = r.spec
     if (spec.dataset !== props.id || spec.version !== props.version) return
     const line = [spec.name + ' v' + r.version,...path]
-    for (const k of [spec.field,spec.filter]) {
+    const filters=predicateKeys(spec)
+    for (const k of new Set([spec.field,...filters])) {
       const via=k && lineage.value.affected.get(k)
-      if (via && found.length<50) found.push((spec.filter===k?'筛选 · ':'')+[...via,...line].join(' → '))
+      if (via && found.length<50) found.push((filters.includes(k)?'筛选 · ':'')+[...via,...line].join(' → '))
     }
     const next = new Set(seen).add(key(r))
     if (spec.left) visit(releases.get(spec.left),line,next)

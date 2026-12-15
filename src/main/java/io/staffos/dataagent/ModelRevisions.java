@@ -141,7 +141,7 @@ class ModelRevisions {
 				more=false;
 				for (var r:reports) {
 					var s=r.spec();
-					if (all || affected.contains(s.field()) || affected.contains(s.filter()) || used.contains(s.left()) || used.contains(s.right()))
+					if (all || affected.contains(s.field()) || MetricFilters.keys(s).stream().anyMatch(affected::contains) || used.contains(s.left()) || used.contains(s.right()))
 						more |= used.add(r.key());
 				}
 			} while (more);

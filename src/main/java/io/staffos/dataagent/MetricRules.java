@@ -80,7 +80,7 @@ final class MetricRules {
 	private static String missing(Spec s) {
 		return switch (s.op()) {
 			case COUNT, DISTINCT -> "只计非空值，有记录但无匹配值记 0。";
-			case SUM -> s.filter() != null ? "有记录但无匹配数值记 0。" : "忽略空值，整组无有效值时留空。";
+			case SUM -> s.filtered() ? "有记录但无匹配数值记 0。" : "忽略空值，整组无有效值时留空。";
 			case AVG, MAX, MIN -> "忽略空值，整组无有效值时留空。";
 			case DIVIDE, PERCENT -> "分母为零或任一输入为空时留空。";
 			default -> "任一输入为空时留空。";
@@ -89,9 +89,13 @@ final class MetricRules {
 
 	// 比较的是同模型同版本的实际运算。交换加法或乘法两侧不构成新口径，改名和改单位也不改变取数。
 	static boolean same(Spec a, Spec b) {
+		return same(a,b,List.of());
+	}
+
+	static boolean same(Spec a, Spec b, List<Warehouse.Field> fields) {
 		if (!a.dataset().equals(b.dataset()) || a.version() != b.version() || a.op() != b.op()) return false;
 		if (!a.op().composite())
-			return Objects.equals(a.field(),b.field()) && Objects.equals(a.filter(),b.filter()) && Objects.equals(a.equalsValue(),b.equalsValue());
+			return Objects.equals(a.field(),b.field()) && MetricFilters.same(a,b,fields);
 		return a.left().equals(b.left()) && a.right().equals(b.right())
 			|| (a.op() == Op.ADD || a.op() == Op.MULTIPLY) && a.left().equals(b.right()) && a.right().equals(b.left());
 	}
@@ -103,7 +107,7 @@ final class MetricRules {
 		var issues = new ArrayList<String>();
 		for (var r : current) {
 			if (r.code().equals(root.code())) continue;
-			if (same(root.spec(), r.spec())) duplicates.add(new Match(r.key(), r.spec().name(), r.spec().unit()));
+			if (same(root.spec(), r.spec(),model.fields())) duplicates.add(new Match(r.key(), r.spec().name(), r.spec().unit()));
 			for (var node : tree.values())
 				if (node.code().equals(r.code()) && r.version() > node.version())
 					pinned.add(node.spec().name() + " v" + node.version() + "，当前 v" + r.version());

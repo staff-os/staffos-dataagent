@@ -43,7 +43,7 @@ record ScanPlan(String time, List<Interval> ranges, Map<String,String> filters, 
 		for (var release : checked.tree().values()) {
 			var spec = release.spec();
 			if (spec.field()!=null) keys.add(spec.field());
-			if (spec.filter()!=null) keys.add(spec.filter());
+			keys.addAll(MetricFilters.keys(spec));
 		}
 		return of(q, checked.prior(), keys);
 	}

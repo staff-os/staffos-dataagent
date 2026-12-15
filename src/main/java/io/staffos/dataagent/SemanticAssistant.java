@@ -75,7 +75,7 @@ class SemanticAssistant {
 			var s = p.spec();
 			boolean duplicate = false;
 			for (var item : current) {
-				if (MetricRules.same(s,item.spec())) {
+				if (MetricRules.same(s,item.spec(),d.fields())) {
 					duplicate = true;
 					checks.add("与「" + item.spec().name() + "」计算口径一致，建议直接复用");
 				}

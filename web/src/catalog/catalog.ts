@@ -4,7 +4,8 @@ import type { Release } from '../metrics'
 export function family(type: string) {
   const t = type.toUpperCase()
   if (['VARCHAR','CHARACTER VARYING','TEXT','NVARCHAR','STRING','VARCHAR2'].includes(t)) return 'text'
-  if (['NUMERIC','DECIMAL','INT','INTEGER','INT2','INT4','INT8','BIGINT','TINYINT','SMALLINT'].includes(t)) return 'number'
+  if (['NUMERIC','DECIMAL','INT','INTEGER','INT2','INT4','INT8','BIGINT','TINYINT','SMALLINT',
+    'INT16','INT32','INT64','UINT8','UINT16','UINT32','UINT64'].includes(t)) return 'number'
   return t === 'DATE' ? 'date' : ''
 }
 

@@ -18,6 +18,8 @@ import {
 } from './metrics'
 import SemanticDesigner from './catalog/SemanticDesigner.vue'
 import MetricTrial from './catalog/MetricTrial.vue'
+import MetricConditions from './catalog/MetricConditions.vue'
+import { predicateText, problem } from './catalog/metricFilters'
 import MetricAssessment from './catalog/MetricAssessment.vue'
 import WorkUpgrades from './catalog/WorkUpgrades.vue'
 import MetricVersions from './catalog/MetricVersions.vue'
@@ -115,7 +117,8 @@ const editorModel = computed({
     const [id, version] = ref.split('@')
     item.dataset = id
     item.version = Number(version)
-    item.field = item.filter = item.left = item.right = null
+    item.field = item.filter = item.equalsValue = item.left = item.right = null
+    item.conditions = undefined
   },
 })
 const groups = computed(() =>
@@ -156,14 +159,14 @@ const dependency = (k: string | null) =>
   [...(library.value?.current ?? []), ...(library.value?.history ?? [])].find((r) => key(r) === k)?.spec.name ?? k
 function formula(s: Spec) {
   const label = (key: string | null) => fields(s.dataset, s.version).find((f) => f.key === key)?.name ?? key
-  const kind: Record<string, string> = { PAY: '收款', REFUND: '退款' }
+  const filters = predicateText(s, fields(s.dataset, s.version))
   return combined(s.op)
     ? dependency(s.left) + ' ' + ops[s.op] + ' ' + dependency(s.right)
     : ops[s.op] +
         '（' +
         label(s.field) +
         '）' +
-        (s.filter ? ' · ' + label(s.filter) + ' = ' + (kind[s.equalsValue ?? ''] ?? s.equalsValue) : '')
+        (filters ? ' · ' + filters : '')
 }
 function resetAccess() {
   upgrading.value = false
@@ -246,10 +249,11 @@ const candidate=computed<Spec|undefined>(()=>{
     ...s,
     aliases:aliases.value.split(/[,，]/).map(v=>v.trim()).filter(Boolean),
     ...(combined(s.op)
-      ? {field:null,filter:null,equalsValue:null}
+      ? {field:null,filter:null,equalsValue:null,conditions:undefined}
       : {left:null,right:null,equalsValue:s.filter?s.equalsValue:null}),
   }
 })
+const filterProblem = computed(()=>problem(candidate.value,available.value))
 function save(action:string,restore?:number){
   perform(async ()=>{
     const id=original.value?.id,revision=original.value?.revision??0
@@ -480,10 +484,13 @@ perform(load)
             <button :disabled="busy" @click="clear">关闭</button>
           </div>
           <p v-if="error" role="alert">{{ error }}</p>
-          <nav v-if="original?.body.active" aria-label="指标编辑步骤">
+          <nav aria-label="指标编辑步骤">
             <button type="button" @click="scrollToSection('.metric-editor fieldset')">业务定义</button>
-            <button type="button" v-if="library.trial" @click="scrollToSection('.metric-editor .trial')">发布前试算</button>
-            <button type="button" @click="scrollToSection('.metric-editor .history')">版本与影响</button>
+            <button type="button" v-if="!combined(editor.op)" @click="scrollToSection('.metric-editor .metric-filters')">指标筛选</button>
+            <button type="button" v-if="editor.conditions && library.trial && library.edit && !original?.body.pending && !combined(editor.op)" @click="scrollToSection('.metric-editor .check')">筛选试算</button>
+            <button type="button" v-if="library.edit || library.review" @click="scrollToSection('.metric-editor .diagnosis')">诊断与提交</button>
+            <button type="button" v-if="original && library.trial" @click="scrollToSection('.metric-editor .trial')">发布前试算</button>
+            <button type="button" v-if="original?.body.active" @click="scrollToSection('.metric-editor .history')">版本与影响</button>
           </nav>
           <fieldset :disabled="busy || original?.body.pending || !library.edit">
             <label>名称<input v-model.trim="editor.name" maxlength="64" /></label>
@@ -527,8 +534,8 @@ perform(load)
                   </option>
                 </select></label
               >
-              <label
-                >限定条件<select v-model="editor.filter">
+              <label v-if="!editor.conditions">
+                >限定条件<select v-model="editor.filter" @change="editor.equalsValue=null">
                   <option :value="null">全部</option>
                   <option v-for="f in available.filter((x) => x.role === 'DIMENSION')" :key="f.key" :value="f.key">
                     {{ f.name }}
@@ -536,6 +543,7 @@ perform(load)
                 </select></label
               >
               <label v-if="editor.filter">等于<input v-model.trim="editor.equalsValue" /></label>
+              <MetricConditions v-model="editor" :fields="available" :trial="library.trial && library.edit && !original?.body.pending" @revoked="resetAccess"/>
             </template>
             </fieldset>
           <MetricAssessment v-if="candidate&&((original?.body.pending&&library.review)||(!original?.body.pending&&library.edit))"
@@ -543,8 +551,8 @@ perform(load)
             :review="!!original?.body.pending" @checked="checked" @revoked="resetAccess"/>
           <fieldset v-if="library.edit && !original?.body.pending" :disabled="busy">
             <div class="actions">
-              <button @click="save('save')">保存草稿</button
-              ><button class="primary" @click="save('submit')">提交复核</button>
+              <button :disabled="!!filterProblem" @click="save('save')">保存草稿</button
+              ><button class="primary" :disabled="!!filterProblem" @click="save('submit')">提交复核</button>
             </div>
           </fieldset>
           <MetricTrial v-if="original && library.trial" :key="original.id+original.revision" :item="original"
@@ -566,7 +574,7 @@ perform(load)
 </template>
 
 <style scoped>
-.metric-editor { scroll-padding-block:64px 16px }
+.metric-editor { scroll-padding-block:64px 16px; width:min(100%,770px) }
 .metric-editor nav {display:flex;gap:8px;position:sticky;top:-28px;z-index:1;background:inherit;overflow-x:auto;padding:10px 0;margin-bottom:18px;border-bottom:1px solid var(--border)}
 .metric-editor nav button {white-space:nowrap;border:0;background:transparent;color:var(--accent)}
 @media(max-width:900px){.metric-editor nav{top:-18px}}
