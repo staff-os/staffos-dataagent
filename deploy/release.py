@@ -11,7 +11,7 @@ import tarfile
 import tempfile
 from zipfile import ZipFile
 
-VERSION = "1.11.0"
+VERSION = "1.11.1"
 LABEL = "StaffOS-DataAgent-" + VERSION + "-linux-amd64"
 FILES = [
     "compose.yaml",

@@ -135,8 +135,14 @@ class Materializations {
 	State build(String key, Definition d, Actor actor, Table source, long start, Runnable verify) {
 		var target = path(key);
 		var temporary = path("mart_" + UUID.randomUUID().toString().replace("-", "") + key.substring(5,37));
+		Path work = null;
 		try {
-			open(temporary, false, db -> {
+			// 在进程私有的临时目录完成随机写和索引构建，持久卷只接收顺序复制。
+			work = Files.createTempDirectory("analytics-mart-");
+			if (Files.getFileStore(work).getUsableSpace() < 1024L * 1024 * 1024)
+				throw new ResponseStatusException(HttpStatus.INSUFFICIENT_STORAGE);
+			var prepared = work.resolve("prepared.mv.db");
+			open(prepared, false, db -> {
 				var keys = new LinkedHashSet<>(List.of("tenant_id","region","channel"));
 				d.fields().forEach(f -> keys.add(f.key()));
 				Table table = new Federation.Budget().copy(db, "fact_snapshot", source, keys, ScopedView.parameters(actor));
@@ -154,6 +160,7 @@ class Materializations {
 				db.execute("COMMIT");
 				return state;
 			});
+			Files.copy(prepared, temporary);
 			// 新文件完整关闭并再次确认来源后切换。失败时不覆盖可用的上一版。
 			verify.run();
 			synchronized (lock(key)) {
@@ -163,6 +170,7 @@ class Materializations {
 		} catch (IOException e) {
 			throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
 		} finally {
+			if (work != null) org.springframework.util.FileSystemUtils.deleteRecursively(work.toFile());
 			discard(temporary);
 		}
 	}

@@ -15,6 +15,10 @@ from urllib.request import Request, urlopen
 from playwright.sync_api import expect, sync_playwright
 
 
+# 可选规模档位仅调整隔离 PostgreSQL 合成订单数量。
+ORDER_ROWS = 300000 if "--large" in sys.argv else 100000
+
+
 def verify(origin):
     def call(path, payload=None, sid="analyst", expected=200, origin_header=origin, submission=None):
         headers = {"Content-Type": "application/json", "X-Analytics-Request": "1", "Origin": origin_header}
@@ -318,9 +322,9 @@ def verify_file_connection(call):
                 fields=d["fields"]+[dict(extra["fields"][1],key="dim_brand",name="厂商")])
     before = time.monotonic()
     sample = manage("previewJoin",dataset=star)
-    assert sample["summary"]["resultRows"]==100000 and len(sample["preview"]["rows"])==20
+    assert sample["summary"]["resultRows"] == ORDER_ROWS and len(sample["preview"]["rows"])==20
     assert {r["dim_brand"] for r in sample["preview"]["rows"]}=={"甲","乙"}
-    print("10 万行事实表和两张独立维表预览秒数",round(time.monotonic()-before,2))
+    print(f"{ORDER_ROWS} 行事实表和两张独立维表预览秒数",round(time.monotonic()-before,2))
     saved = manage("submit", dataset=star)
     call("data/publish",dict(action="approve",id=saved["id"],revision=1),"reviewer")
     manage("deleteSource",409,id=link["source"],revision=1)
@@ -336,7 +340,7 @@ def verify_file_connection(call):
     accelerate("refresh","analyst",403)
     assert not accelerate("status")["batch"]
     generation = accelerate("refresh")
-    assert generation["summaryRows"] == 2 and generation["rows"] == 100000 and generation["indexes"] and generation["bytes"] > 0, generation
+    assert generation["summaryRows"] == 2 and generation["rows"] == ORDER_ROWS and generation["indexes"] and generation["bytes"] > 0, generation
     assert accelerate("status")["batch"] == generation["batch"]
     started = time.monotonic()
     hot = call("explore",combined,"manager")
@@ -344,10 +348,13 @@ def verify_file_connection(call):
     assert hot["batch"] == generation["batch"] and hot["rows"] == value["rows"] and hot["total"]==value["total"]
     started = time.monotonic()
     assert call("explore",combined,"manager")==hot
-    print("物化 10 万行，对账一致。实时/构建/汇总/重复毫秒",round(live*1000),generation["buildMillis"],round(elapsed*1000),round((time.monotonic()-started)*1000))
+    print(f"物化 {ORDER_ROWS} 行，对账一致。实时/构建/汇总/重复毫秒",round(live*1000),generation["buildMillis"],round(elapsed*1000),round((time.monotonic()-started)*1000))
     assert not accelerate("clear")["batch"]
-    assert accelerate("refresh")["batch"] != generation["batch"]
-    assert value["total"]["value"]==5000050000 and len(value["rows"])==2
+    refreshed = accelerate("refresh")
+    assert refreshed["batch"] != generation["batch"]
+    after = call("explore", combined, "manager")
+    assert after["batch"] == refreshed["batch"] and after["rows"] == hot["rows"]
+    assert value["total"]["value"] == ORDER_ROWS * (ORDER_ROWS + 1) // 2 and len(value["rows"])==2
     manage("disableSource",revision=1,id=link["source"])
     call("explore",combined,"manager",403)
     manage("enableSource",revision=2,id=link["source"])
@@ -1116,7 +1123,7 @@ DATAAGENT_DIRECT_TARGETS=POSTGRESQL@warehouse:5432/postgres
             (2,'华东','线上',10,'其他租户'),(2,'华北','线上',99,'跨租户误匹配');
         CREATE VIEW join_products_v AS SELECT * FROM join_products;
         CREATE VIEW many_orders_v AS SELECT 1::bigint tenant_id, '华东'::text region,'线上'::text channel,
-          n::integer cents,(10+10*(n%2))::integer product_id FROM generate_series(1,100000) n;
+          n::integer cents,(10+10*(n%2))::integer product_id FROM generate_series(1,{ORDER_ROWS}) n;
         GRANT SELECT ON sales_batch_v,sales_event_v,orders_v,model_fixture_v,join_sample_v,join_products_v,many_orders_v TO reader;
         """
         )
