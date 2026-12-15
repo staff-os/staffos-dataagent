@@ -4,6 +4,7 @@ import { api, ApiError } from './sales'
 import { fmt, ops, type Result, type Query, type Library } from './metrics'
 import type { Directory, Asset } from './data'
 import Lesson from './catalog/Lesson.vue'
+import SourceVerification from './SourceVerification.vue'
 import MetricResult from './MetricResult.vue'
 import Visual from './Visual.vue'
 
@@ -286,6 +287,7 @@ load()
         <button v-if="studies" class="primary" @click="emit('study', result.query, result.batch, origin)">
           进入深度分析
         </button>
+        <SourceVerification :result="result" />
         <MetricResult :result="result" />
         <details v-if="reply?.citation" class="cite" open>
           <summary>知识依据 · {{ reply.citation.title }} · {{ reply.citation.metric }}</summary>

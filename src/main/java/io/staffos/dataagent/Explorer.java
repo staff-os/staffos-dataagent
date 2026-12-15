@@ -173,16 +173,39 @@ class Explorer {
 		if (reason.isEmpty()) tree.putAll(semantics.dependencies(actor, active));
 		var checked = prepare(actor, query, draft, tree);
 		var values = new LinkedHashMap<String, Result>();
-		executeChecked(actor, query, values, checked);
+		executeChecked(actor, query, values, checked, false);
 		if (!item.equals(semantics.trialDraft(actor, input.id(), input.revision()))) throw Metadata.conflict();
 		return new Comparison(values.get(draft.key()), reason.isEmpty() ? values.get(active.key()) : null, reason);
 	}
 
 	private Result run(Actor actor, Query q, Map<String, Result> components) {
-		return executeChecked(actor, q, components, validate(actor, q));
+		return executeChecked(actor, q, components, validate(actor, q), false);
 	}
 
-	private Result executeChecked(Actor actor, Query q, Map<String, Result> components, Checked checked) {
+	record Proof(String key, String name, String meaning, String unit, Op op, String left, String right, String field) {
+	}
+
+	record Verification(Result result, List<Proof> lineage, Map<String, String> names, java.time.Instant checkedAt) {
+	}
+
+	// 复核只接受原有查询协议，按当前身份直读来源。保留已核准字段的业务名称，不返回连接配置。
+	Verification verify(Actor actor, Query query) {
+		actor.require("explore:verify");
+		actor.require("data:read");
+		actor.require("metric:read");
+		var checked = validate(actor, query);
+		var result = executeChecked(actor, query, null, checked, true);
+		var names = checked.definition().fields().stream().collect(Collectors.toMap(Warehouse.Field::key, Warehouse.Field::name));
+		var lineage = checked.tree().values().stream().map(r -> {
+			var spec = r.spec();
+			return new Proof(r.key(), spec.name(), spec.meaning(), spec.unit(), spec.op(), spec.left(), spec.right(),
+				spec.field() == null ? null : names.get(spec.field()));
+		}).toList();
+		if (!checked.metric().equals(semantics.active(actor, query.metric()))) throw Metadata.conflict();
+		return new Verification(result, lineage, names, java.time.Instant.now());
+	}
+
+	private Result executeChecked(Actor actor, Query q, Map<String, Result> components, Checked checked, boolean direct) {
 		var metric = checked.metric();
 		var spec = metric.spec();
 		var definition = checked.definition();
@@ -195,7 +218,7 @@ class Explorer {
 			|| q.end().isAfter(snapshot.endExclusive()) || prior != null && prior.start().isBefore(snapshot.previousStart()))) throw Metadata.conflict();
 		java.util.function.Supplier<Result> live = () -> {
 			boolean sumsOnly = tree.values().stream().allMatch(r -> r.spec().op().composite() || r.spec().op() == Op.SUM);
-			return datasets.query(actor, spec.dataset(), spec.version(), definition, sumsOnly, (table, batch) -> {
+			java.util.function.BiFunction<Table, String, Result> calculate = (table, batch) -> {
 				var args = new HashMap<>(ScopedView.parameters(actor));
 				String where = " WHERE " + ScopedView.scope("");
 				if (ledger) {
@@ -209,7 +232,7 @@ class Explorer {
 					args.put(key, filter.getValue());
 					where += " AND " + table.quote(filter.getKey()) + "=:" + key;
 				}
-				boolean summarized = rollup && ledger && Semantics.SALES.contains(metric);
+				boolean summarized = !direct && rollup && ledger && Semantics.SALES.contains(metric);
 				var conditions = where;
 				java.util.function.Supplier<Result> compute = () -> {
 					var buckets = execute(table, q, prior, tree, conditions, args, summarized, components != null);
@@ -223,9 +246,11 @@ class Explorer {
 					return result(q, metric, definition.name(), ledger ? snapshot.batch() : batch, prior, buckets);
 				};
 				return components != null || batch == null ? compute.get() : cache.lookup(new ResultCache.Key(actor, q, metric, definition, null, batch), compute);
-			});
+			};
+			if (direct) return datasets.use(actor, definition, table -> calculate.apply(table, null));
+			return datasets.query(actor, spec.dataset(), spec.version(), definition, sumsOnly, calculate);
 		};
-		var cached = components != null ? live.get() : cache.lookup(new ResultCache.Key(actor, q, metric, definition, snapshot, null), live);
+		var cached = direct || components != null ? live.get() : cache.lookup(new ResultCache.Key(actor, q, metric, definition, snapshot, null), live);
 		if (ledger && !snapshot.equals(sales.snapshot(scope))) throw Metadata.conflict();
 		datasets.published(actor, spec.dataset(), spec.version());
 		return cached;

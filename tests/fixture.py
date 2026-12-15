@@ -43,7 +43,7 @@ class Fixture(BaseHTTPRequestHandler):
                 "metric:edit", "metric:trial",
                 "metric:suggest",
                 "metric:publish",
-                "explore:run",
+                "explore:run", "explore:verify",
                 "chat:plan",
                 "chat:history",
                 "run:rate",

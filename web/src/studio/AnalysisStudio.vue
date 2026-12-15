@@ -9,6 +9,7 @@ import PublishBoard from './PublishBoard.vue'
 import MetricTree from './MetricTree.vue'
 import Impact from './Impact.vue'
 import Drivers from './Drivers.vue'
+import SourceVerification from '../SourceVerification.vue'
 import MetricResult from '../MetricResult.vue'
 import MetricLineage from '../catalog/MetricLineage.vue'
 import Visual from '../Visual.vue'
@@ -291,6 +292,7 @@ function dig(labels: (string | null)[]) {
               >
                 {{ text }}
               </button>
+              <SourceVerification :result="result" />
               <button :aria-pressed="mode === 'evidence'" @click="mode = 'evidence'">计算依据</button>
             </div>
           </div>

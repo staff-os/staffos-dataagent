@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, ref, onBeforeUnmount } from 'vue'
+import { computed, provide, defineAsyncComponent, ref, onBeforeUnmount } from 'vue'
 import {
   ApiError,
   bridge,
@@ -86,6 +86,7 @@ const DataCenter = defineAsyncComponent(() => import('./DataCenter.vue'))
 const ComparisonChart = defineAsyncComponent(() => import('./ComparisonChart.vue'))
 
 const info = ref<Catalog>()
+provide('canVerify', computed(() => !!info.value?.actions.includes('explore:verify') && !!info.value?.actions.includes('explore:run')))
 const initial = computed<Plan>(() => ({
   metric: info.value?.metrics[0].code ?? 'NET',
   groupBy: info.value?.dimensions[0] ?? 'REGION',

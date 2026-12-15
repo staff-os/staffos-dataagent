@@ -45,6 +45,15 @@ def verify(url):
             page.get_by_label("分析问题", exact=True).fill(text)
             study_click("提问")
 
+        def verify_source():
+            panel = page.get_by_role("dialog", name="核对源数据")
+            page.get_by_role("button", name="核对源数据", exact=True).first.click()
+            expect(panel.get_by_role("status")).to_contain_text("合计与分组一致", timeout=15000)
+            expect(panel.locator(".rule").first).to_be_visible()
+            panel.get_by_role("button", name="关闭核对").click()
+            expect(panel).not_to_be_visible()
+
+        verify_source()
         study_click("展开指标树")
         tree = page.locator(".metric-tree")
         expect(tree).to_contain_text("-20 万元")
@@ -160,10 +169,12 @@ def verify(url):
         page.get_by_label("仪表板名称").fill("区域与渠道")
         study_click("创建并打开")
         expect(page.locator(".widget")).to_have_count(2, timeout=16000)
+        verify_source()
         expect(page.locator(".widget").last).to_contain_text("生效筛选 · 华东")
         page.locator(".widget").last.get_by_role("button", name="生成报告").click()
         expect(page.locator(".paper h3").first).to_contain_text("35000000")
         expect(page.locator(".paper ol").first).to_contain_text("region = 华东")
+        verify_source()
         study_click("转为周期模板")
         study_click("生成报告")
         expect(page.locator(".paper h3").first).to_contain_text("35000000")
@@ -319,6 +330,7 @@ def verify(url):
         navigate(page, "智能问数")
         click("上周净销售额按区域拆分")
         expect(frame.locator(".answer h2")).to_contain_text("80,000,000", timeout=20000)
+        verify_source()
         expect(frame.locator(".visual svg")).to_be_visible()
         click("只看线上")
         expect(frame.locator(".answer h2")).to_contain_text("净销售额", timeout=20000)
@@ -459,6 +471,25 @@ def verify(url):
             if section in ("仪表板", "销售周报"):
                 name = "mobile-board" if section == "仪表板" else "mobile"
                 page.screenshot(path="target/" + name + ".png", full_page=True, animations="disabled")
+        # 模拟可见范围收窄，历史置顶和功能搜索都不能恢复管理入口。
+        limited = browser.new_page()
+        limited.add_init_script("localStorage.setItem('analytics.shortcuts','sources,operations')")
+        def scoped_catalog(route):
+            response = route.fetch()
+            data = response.json()
+            for flag in ("manageData","manageAccess","dataCenter","operations","metricsCenter","dialog","studies","spaces","reports"):
+                data[flag] = False
+            data["actions"] = [a for a in data["actions"] if a.startswith("board:")]
+            route.fulfill(response=response,json=data)
+        limited.route("**/catalog?workspace=true", scoped_catalog)
+        limited.goto(url)
+        allowed = limited.get_by_role("navigation",name="分析工作台")
+        expect(allowed.locator(".group")).to_have_count(2)
+        expect(allowed.locator(".shortcuts")).to_have_count(0)
+        allowed.get_by_label("查找功能").fill("数据源")
+        expect(allowed.get_by_role("status")).to_have_text("没有匹配的功能")
+        expect(allowed.locator(".destination")).to_have_count(0)
+        limited.close()
         assert not errors, errors
         browser.close()
 

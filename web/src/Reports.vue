@@ -3,6 +3,7 @@ import { ref, computed } from 'vue'
 import { api, ApiError, submissionId } from './sales'
 import { key, type Query, type Library, type Result } from './metrics'
 import type { Asset, Directory } from './data'
+import SourceVerification from './SourceVerification.vue'
 import MetricResult from './MetricResult.vue'
 import Visual from './Visual.vue'
 
@@ -358,6 +359,7 @@ load()
         >
           带条件返回深度分析
         </button>
+        <SourceVerification :result="report.result" />
         <MetricResult :result="report.result" />
       </article>
       <section v-if="settings.subscriptions.length" class="sheet paper subs">

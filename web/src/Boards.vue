@@ -7,6 +7,7 @@ import FreeCanvas from './FreeCanvas.vue'
 import { arrange, place, vacancy, type Box, charts, type Boards, type Board } from './boards'
 import Visual from './Visual.vue'
 import Pivot from './Pivot.vue'
+import SourceVerification from './SourceVerification.vue'
 import MetricResult from './MetricResult.vue'
 
 const emit = defineEmits<{ study: [q: Query,batch?:string|null]; report: [q: Query,cycle?:string,batch?:string|null] }>()
@@ -387,6 +388,7 @@ perform(() => load(props.initial))
           <div class="line">
             <h2>{{ active.body.tiles[i].title }}</h2>
             <div class="controls" v-if="!large">
+              <SourceVerification :result="r" />
               <button v-if="catalog.studies" @click="emit('study', r.query,r.batch)">深入分析</button>
               <button v-if="catalog.reports" @click="emit('report', r.query,'',r.batch)">生成报告</button>
             </div>

@@ -18,6 +18,7 @@ import SemanticDesigner from './catalog/SemanticDesigner.vue'
 import MetricTrial from './catalog/MetricTrial.vue'
 import FormulaTree from './catalog/FormulaTree.vue'
 import MetricLineage from './catalog/MetricLineage.vue'
+import SourceVerification from './SourceVerification.vue'
 import MetricResult from './MetricResult.vue'
 
 const props = defineProps<{ suggest: boolean; jobs: boolean; dataset: string; studies: boolean }>()
@@ -339,7 +340,8 @@ perform(load)
         <button v-if="job.cancellable" @click="cancel">取消任务</button>
       </p>
       <button v-if="result && studies" class="primary" @click="emit('study', result.query,result.batch)">进入深度分析</button>
-      <MetricResult v-if="result" :result="result" />
+      <SourceVerification v-if="result" :result="result" />
+        <MetricResult v-if="result" :result="result" />
     </template>
     <template v-else-if="library">
       <div class="data-toolbar">

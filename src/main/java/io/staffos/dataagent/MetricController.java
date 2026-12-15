@@ -62,6 +62,11 @@ class MetricController {
 		}));
 	}
 
+	@PostMapping("/explore/verify")
+	Explorer.Verification verify(@RequestBody Explorer.Query query, HttpServletRequest request) {
+		return access.checked(request, actor -> explorer.verify(actor, query));
+	}
+
 	@PostMapping("/explore")
 	Explorer.Result run(@RequestBody Explorer.Query query, HttpServletRequest request) {
 		return access.checked(request, actor -> explorer.run(actor, query));

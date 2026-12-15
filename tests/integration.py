@@ -283,7 +283,7 @@ def verify_center(call, slow_test):
     print("连接引用、版本并发、发布、权限继承与个人停用验证通过")
 
 
-def verify_file_connection(call):
+def verify_file_connection(call, sql):
     def form(region="华东", content="金额,日期\n42,2026-12-09"):
         boundary = "--dataagent-source-fixture"
         parts = [
@@ -376,6 +376,20 @@ def verify_file_connection(call):
     started = time.monotonic()
     assert call("explore",combined,"manager")==hot
     print(f"物化 {ORDER_ROWS} 行，对账一致。实时/构建/汇总/重复毫秒",round(live*1000),generation["buildMillis"],round(elapsed*1000),round((time.monotonic()-started)*1000))
+    # 只在隔离库改动合成订单。核对时绕开快照并保留原查询的缓存与批次。
+    def change_orders(delta):
+        sql(f"""CREATE OR REPLACE VIEW many_orders_v AS SELECT 1::bigint tenant_id,
+            '华东'::text region,'线上'::text channel,(n+{delta})::integer cents,
+            (10+10*(n%2))::integer product_id FROM generate_series(1,{ORDER_ROWS}) n;""")
+    change_orders(1)
+    try:
+        fresh = call("explore/verify", combined, "manager")
+        assert fresh["result"]["total"]["value"] == value["total"]["value"] + ORDER_ROWS
+        assert not fresh["result"]["batch"]
+        assert call("explore",combined,"manager")==hot
+        print("源数据核对绕开物化快照，检出逐行一分的变化，原快照不变")
+    finally:
+        change_orders(0)
     assert not accelerate("clear")["batch"]
     refreshed = accelerate("refresh")
     assert refreshed["batch"] != generation["batch"]
@@ -552,6 +566,12 @@ def verify_studies(call):
         compare="PREVIOUS",
     )
     result = call("studies/run", q, "manager")
+    proof = call("explore/verify", q, "manager")
+    assert proof["result"]["total"] == result["result"]["total"]
+    assert {n["key"] for n in proof["lineage"]} == {"NET@2","PAID@1","REFUND@1"}
+    call("explore/verify", dict(q, filters={"region":"华南"}), "manager", 403)
+    call("explore/verify", dict(q, sql="invalid"), "manager", 400)
+    call("explore/verify", q, "analyst", 403)
     assert result["reconciled"] == -20000000
     assert sum(f["effect"] for f in result["factors"]) == -20000000
     assert [d["contribution"] for d in result["drivers"]] == [125, -25]
@@ -1214,7 +1234,7 @@ DATAAGENT_DIRECT_TARGETS=POSTGRESQL@warehouse:5432/postgres
         verify_center(call, slow_test)
         verify_join_models(call, sql)
         verify_direct_connection(call, password)
-        verify_file_connection(call)
+        verify_file_connection(call, sql)
         verify_metric_tree(call)
         if rollup:
             restart_test(call)
