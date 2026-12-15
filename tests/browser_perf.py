@@ -5,6 +5,7 @@ import math
 from pathlib import Path
 import sys
 import time
+from sidebar import navigate
 from playwright.sync_api import expect, sync_playwright
 
 
@@ -23,7 +24,7 @@ def measure(port):
                 for name in samples:
                     start = time.perf_counter()
                     if name == "overview":
-                        page.get_by_role("button", name="仪表板", exact=True).click()
+                        navigate(page, "仪表板")
                         expect(page.locator(".widget .visual svg")).to_have_count(2, timeout=15000)
                         expect(page.locator(".widget .table").first).to_contain_text("华东")
                     else:

@@ -76,7 +76,13 @@ class Datasets {
 		READY, CONNECTED, BINDING_UNAVAILABLE, DATABASE_UNAVAILABLE, VIEW_UNAVAILABLE, INVALID_SCHEMA
 	}
 
-	record ConnectionCheck(String binding, int sourceRevision, CheckState state, Instant at) {
+	record ViewCheck(String view, CheckState state, int fieldCount, long millis) {
+	}
+
+	record ConnectionCheck(String binding, int sourceRevision, CheckState state, Instant at, List<ViewCheck> views) {
+		ConnectionCheck(String binding, int sourceRevision, CheckState state, Instant at) {
+			this(binding, sourceRevision, state, at, List.of());
+		}
 	}
 
 	record ConnectionDetail(List<Metadata.Change<Source>> changes, List<Metadata.Change<ConnectionCheck>> checks,
@@ -450,6 +456,7 @@ class Datasets {
 		actor.manage("data:manage");
 		if (command.action() == null || command.revision() < 0) throw SalesPlan.invalid();
 		long tenant = actor.tenant();
+		if ("diagnose".equals(command.action())) return diagnose(actor, command);
 		if ("discover".equals(command.action())) {
 			actor.require("data:preview");
 			var d = command.dataset();
@@ -584,6 +591,39 @@ class Datasets {
 		var source = meta.save(actor, "source", null, 0, new Source(name, staged.key(), null, false));
 		recordCheck(actor, source.id(), new ConnectionCheck(staged.key(), source.revision(), CheckState.READY, Instant.now(clock)));
 		return source;
+	}
+
+	// 仅诊断服务端已登记的连接，慢探测不占用目录写锁。保存前重新核对修订。
+	private ConnectionCheck diagnose(Actor actor, Command command) {
+		if (command.source() != null || command.direct() != null || command.view() != null || command.dataset() != null)
+			throw SalesPlan.invalid();
+		long tenant = actor.tenant();
+		var saved = sources(tenant).stream().filter(s -> s.id().equals(command.id())).findFirst().orElseThrow(SalesScope::denied);
+		if (saved.revision() != command.revision() || saved.body().disabled()) throw Metadata.conflict();
+		String key = saved.body().binding();
+		var binding = warehouse.bindings(tenant).stream().filter(b -> b.key().equals(key)).findFirst().orElse(null);
+		var views = new ArrayList<ViewCheck>();
+		var state = binding == null ? CheckState.BINDING_UNAVAILABLE : CheckState.READY;
+		if (binding != null) for (String view : binding.views()) {
+			long start = System.nanoTime();
+			int count = 0;
+			var result = CheckState.READY;
+			try {
+				count = fields(tenant, key, view).size();
+			} catch (Warehouse.ConnectionUnavailable e) {
+				result = CheckState.DATABASE_UNAVAILABLE;
+			} catch (ResponseStatusException e) {
+				result = e.getStatusCode().value() == 400 ? CheckState.INVALID_SCHEMA : CheckState.VIEW_UNAVAILABLE;
+			}
+			views.add(new ViewCheck(view, result, count, (System.nanoTime() - start) / 1000000));
+			if (state == CheckState.READY || result == CheckState.DATABASE_UNAVAILABLE) state = result;
+			if (result == CheckState.DATABASE_UNAVAILABLE) break;
+		}
+		var check = new ConnectionCheck(key, saved.revision(), state, Instant.now(clock), List.copyOf(views));
+		meta.lockCatalog(tenant);
+		if (!sources(tenant).contains(saved)) throw Metadata.conflict();
+		recordCheck(actor, saved.id(), check);
+		return check;
 	}
 
 	private ConnectionCheck check(long tenant, String key, int revision) {

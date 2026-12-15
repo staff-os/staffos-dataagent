@@ -22,51 +22,6 @@
   --border: #334456;
   --active: #21473f;
 }
-.workspace > .side {
-  padding: 22px 12px;
-  width: 196px;
-  background: var(--paper);
-  border-color: var(--border);
-}
-.workspace > .side div {
-  padding: 0 12px 12px;
-}
-.workspace > .side b {
-  font-size: 19px;
-  letter-spacing: -0.5px;
-}
-.workspace > .side button {
-  padding: 10px 12px;
-  margin: 2px 0;
-  font-size: 14px;
-  border-radius: 6px;
-  gap: 11px;
-}
-.workspace > .side .nav-row {
-  display:flex;
-  align-items:center;
-  flex-shrink:0;
-  color:inherit;
-}
-.workspace > .side .pin {
-  width:32px;
-  flex-shrink:0;
-  justify-content:center;
-  padding:9px 0;
-  color:var(--muted);
-  font-size:18px;
-}
-.workspace > .side .pin[aria-pressed=true] {
-  color:var(--accent);
-}
-.side .nav-heading {
-  display: block;
-  padding: 20px 12px 7px;
-  font-size: 12px;
-  letter-spacing: 0.04em;
-  color: var(--muted);
-}
-.workspace > .side [aria-current='page'],
 .data-toolbar [aria-pressed='true'] {
   color: var(--accent);
   background: var(--active);
@@ -175,29 +130,7 @@
   max-height: 100px;
   overflow: auto;
 }
-@media (min-width: 901px) {
-  .workspace > .side {
-    position: sticky;
-    align-self: flex-start;
-    top: 0;
-    height: 100vh;
-    overflow: auto;
-  }
-}
 @media (max-width: 900px) {
-  .workspace > .side {
-    width: 100%;
-    padding: 8px 3%;
-    gap: 3px;
-  }
-  .workspace > .side button {
-    padding: 8px 10px;
-    margin: 0;
-    font-size: 13px;
-  }
-  .side .nav-heading {
-    display: none;
-  }
   .workspace > main {
     width: 94%;
     padding: 0;

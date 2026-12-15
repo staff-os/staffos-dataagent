@@ -15,6 +15,7 @@ export interface DirectSettings {
   username: string; tls: boolean; views: string[]
 }
 export interface ConnectionCheck {
+  views?: { view: string; state: ConnectionCheck['state']; fieldCount: number; millis: number }[] | null
   binding: string; sourceRevision: number; at: string
   state: 'READY' | 'CONNECTED' | 'BINDING_UNAVAILABLE' | 'DATABASE_UNAVAILABLE' | 'VIEW_UNAVAILABLE' | 'INVALID_SCHEMA'
 }

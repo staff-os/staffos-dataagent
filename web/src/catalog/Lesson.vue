@@ -56,7 +56,7 @@ async function teach() {
   <details class="lesson">
     <summary>将这次反馈转为业务知识</summary>
     <p>只保存你确认的术语和说明。其他人复核发布后，相同数据模型的问数会使用它。请移除客户信息和筛选值。</p>
-    <p v-if="done" role="status">已提交复核，可在数据页查看。</p>
+    <p v-if="done" role="status">已提交复核，可在数据目录查看。</p>
     <form v-else @submit.prevent="teach">
       <label>业务说法<input v-model.trim="phrase" maxlength="32" minlength="2" required /></label>
       <label

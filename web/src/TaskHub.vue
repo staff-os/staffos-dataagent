@@ -30,7 +30,7 @@ const emit = defineEmits<{
   approve: [request: Ticket]
   study: [query: Query]
 }>()
-const titles = { tasks: '继续分析', works: '作品', todo: '待办', data: '数据' }
+const titles = { tasks: '继续分析', works: '作品', todo: '待办', data: '数据目录' }
 const descriptions = {
   tasks: '选择一个步骤，按当前权限重算。',
   works: '查找保存的分析、项目看板和周期报告。',

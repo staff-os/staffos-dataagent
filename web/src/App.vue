@@ -14,6 +14,8 @@ import {
   type Analysis,
   type Plan,
 } from './sales'
+import Sidebar from './Sidebar.vue'
+import { sections, visiblePages, type Page } from './navigation'
 const Hub = defineAsyncComponent(() => import('./TaskHub.vue'))
 const selectedId = ref('')
 const kind = ref('')
@@ -108,74 +110,8 @@ function portal(event: MessageEvent) {
 window.addEventListener('message', portal)
 onBeforeUnmount(() => window.removeEventListener('message', portal))
 notifyPortal('ROUTE_SYNC', { path: '/', title: '销售周报' })
-const section = ref('sales')
-const sections = {
-  studio: '深度分析',
-  tasks: '继续分析',
-  works: '作品',
-  data: '数据',
-  todo: '待办',
-  sales: '销售周报',
-  dialog: '智能问数',
-  boards: '仪表板',
-  reports: '智能报告',
-  spaces: '项目空间',
-  sources: '数据连接',
-  datasets: '数据模型',
-  metrics: '指标中心',
-  access: '数据权限',
-  operations: '运行管理',
-}
-const visible = computed(() => ({
-  studio: info.value?.studies,
-  tasks:
-    info.value?.studies &&
-    info.value.actions.includes('task:read') &&
-    info.value.actions.includes('task:run'),
-  works: info.value?.studies || info.value?.boards || info.value?.reports,
-  todo:
-    info.value?.actions.includes('request:read') ||
-    info.value?.spaces ||
-    info.value?.reports ||
-    info.value?.manageAccess ||
-    info.value?.studies,
-  data: info.value?.dataCenter,
-  sales: true,
-  dialog: info.value?.dialog,
-  boards: info.value?.boards,
-  reports: info.value?.reports,
-  spaces: info.value?.spaces,
-  metrics: info.value?.metricsCenter,
-  datasets: info.value?.dataCenter,
-  sources: info.value?.manageData,
-  access: info.value?.manageAccess,
-  operations: info.value?.operations,
-}))
-type Page = keyof typeof sections
-const shortcuts = ['sources', 'operations'] as const
-const pinKey = 'analytics.shortcuts'
-function readPins(): Page[] {
-  try {
-    const saved = localStorage.getItem(pinKey)?.split(',')
-    return shortcuts.filter((key) => saved?.includes(key))
-  } catch {
-    return []
-  }
-}
-const pins = ref(readPins())
-const ordered = computed(() => {
-  const keys = Object.keys(sections) as Page[]
-  const active = pins.value.filter((key) => visible.value[key])
-  return [...active, ...keys.filter((key) => !active.includes(key))]
-})
-function togglePin(key: Page) {
-  pins.value = pins.value.includes(key) ? pins.value.filter((p) => p !== key) : [key, ...pins.value]
-  try {
-    localStorage.setItem(pinKey, pins.value.join(','))
-  } catch {
-    // 浏览器禁用本地存储时，仅在当前页面调整快捷入口。
-  }
-}
+const section = ref<Page>('sales')
+const visible = computed(() => visiblePages(info.value))
 function navigate(key: keyof typeof sections) {
   selectedId.value = kind.value = cycle.value = ''
   origin.value = expectedBatch.value = undefined
@@ -339,74 +275,8 @@ init()
     </div>
   </header>
   <div class="workspace" :class="{ framed: embedded }">
-    <nav
-      v-if="
-        info &&
-        (info.dataCenter ||
-          info.dialog ||
-          info.boards ||
-          info.reports ||
-          info.spaces ||
-          info.metricsCenter ||
-          visible.todo ||
-          info.operations)
-      "
-      class="side"
-      aria-label="分析工作台"
-    >
-      <div><b>DataAgent</b><span>分析工作台</span></div>
-      <template v-for="key in ordered" :key="key">
-        <span class="nav-heading" v-if="key === 'studio'">分析</span>
-        <span class="nav-heading" v-if="key === 'sales'">常用工具</span>
-        <span
-          class="nav-heading"
-          v-if="
-            key ===
-            (['sources', 'datasets', 'metrics', 'access', 'operations'] as Page[]).find(
-              (p) => visible[p] && !pins.includes(p),
-            )
-          "
-          >数据与运行</span
-        >
-        <span class="nav-row" v-if="visible[key]">
-          <button :aria-current="section === key ? 'page' : undefined" @click="navigate(key)">
-            <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6">
-              <path v-if="key === 'tasks'" d="M4 7a9 9 0 1 1-1 8M4 2v6h6m2-1v5l4 2" />
-              <path v-if="key === 'works'" d="M3 5h7l2 3h9v12H3zM7 12h10m-10 4h6" />
-              <path
-                v-if="key === 'data'"
-                d="M3 6a9 3 0 1 0 18 0a9 3 0 1 0-18 0v12a9 3 0 0 0 18 0V6M3 12a9 3 0 0 0 18 0"
-              />
-              <path v-if="key === 'todo'" d="M9 5H4v16h16V5h-5M9 3h6v4H9zM8 14l3 3 5-6" />
-              <path v-if="key === 'studio'" d="M3 16l6-7 4 4 7-9M14 4h6v6M3 21h18" />
-              <path v-if="key === 'sales'" d="M4 4v16h16M8 16v-5m5 5V5m5 11V8" />
-              <path v-if="key === 'datasets'" d="M3 4h18v16H3zM3 9h18M3 14h18M10 9v11" />
-              <g v-if="key === 'sources'">
-                <ellipse cx="12" cy="6" rx="8" ry="3" />
-                <path d="M4 6v12a8 3 0 0 0 16 0V6M4 12a8 3 0 0 0 16 0" />
-              </g>
-              <path v-if="key === 'operations'" d="M3 12h4l3-8 4 16 3-8h4M4 20h3M17 4h3" />
-              <path v-if="key === 'reports'" d="M5 3h10l4 4v14H5zM8 10h8M8 14h8M8 18h5" />
-              <path v-if="key === 'spaces'" d="M3 5h7l3 3h8v12H3zM3 11h18" />
-              <path v-if="key === 'boards'" d="M3 4h8v8H3zM14 4h7v5h-7zM3 15h8v5H3zM14 12h7v8h-7z" />
-              <path v-if="key === 'dialog'" d="M3 4h18v13H10l-5 4v-4H3zM7 9h10M7 13h6" />
-              <path v-if="key === 'metrics'" d="M4 5h16M6 12h12M8 19h8M9 2v6M15 9v6M11 16v6" />
-              <path v-if="key === 'access'" d="M12 2l8 3v7q0 6-8 10-8-4-8-10V5zM8 12l3 3 5-6" /></svg
-            >{{ sections[key] }}
-          </button>
-          <button
-            v-if="key === 'sources' || key === 'operations'"
-            class="pin"
-            :aria-pressed="pins.includes(key)"
-            :aria-label="(pins.includes(key) ? '取消置顶' : '置顶') + sections[key]"
-            :title="pins.includes(key) ? '取消置顶' : '置顶'"
-            @click="togglePin(key)"
-          >
-            {{ pins.includes(key) ? '★' : '☆' }}
-          </button>
-        </span>
-      </template>
-    </nav>
+    <Sidebar v-if="info && Object.values(visible).filter(Boolean).length > 1"
+      :current="section" :visible="visible" @navigate="navigate" />
     <Hub v-if="requesting" view="todo" @open="openItem" />
     <Hub
       v-else-if="

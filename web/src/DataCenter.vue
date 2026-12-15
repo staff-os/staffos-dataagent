@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import ConnectionHealth from './catalog/ConnectionHealth.vue'
 import Relations from './catalog/Relations.vue'
 import type { Arm } from './data'
 import DatasetInspector from './catalog/DatasetInspector.vue'
@@ -251,12 +252,10 @@ async function perform(task: () => Promise<void>) {
     error.value =
       code === 409
         ? '记录已被修改或仍有引用，请刷新后重试。'
-        : code === 413 ? '跨源输入过大，请减少选用字段，或在源端缩小视图。'
+        : code === 413 ? (sources.value ? '文件超过 2 MB，请缩小文件后再导入。' : '跨源输入过大，请减少选用字段，或在源端缩小视图。')
         : code === 422 ? '关联视图中的匹配字段有重复值。请先整理为每个键一条记录，再继续。'
         : code === 400
           ? '请检查字段名称、类型、授权选项与数据视图。'
-          : code === 413
-            ? '文件超过 2 MB，请缩小文件后再导入。'
           : code === 503
             ? '连接不可用，请核对服务端配置和视图权限。'
             : e instanceof ApiError
@@ -612,7 +611,10 @@ perform(refresh).then(() => {
         <span>{{ results.length }} 个数据模型</span>
       </template>
     </div>
-    <section v-if="directory" class="sheet table">
+    <ConnectionHealth v-if="sources && directory?.canManage" :items="sourceResults" :checks="directory.checks" :busy="busy"
+      @running="busy = $event" @checked="(key,result) => { if (directory) directory.checks[key] = result }"
+      @revoked="revoked" @inspect="openConnection" />
+    <section v-if="directory" class="sheet table" :inert="sources && busy">
       <table v-if="sources">
         <thead>
           <tr>
@@ -629,7 +631,9 @@ perform(refresh).then(() => {
             <td><button @click="openConnection(s)">{{ s.body.name }}</button></td>
             <td>{{ engineLabels[connection(s.body.binding)?.engine ?? ''] ?? '不可用' }}</td>
             <td>{{ s.body.binding }}</td>
-            <td>{{ stateLabels[checkStatus(s)] }}</td>
+            <td>{{ stateLabels[checkStatus(s)] }}<br/>
+              <small v-if="directory.checks[s.id]?.sourceRevision === s.revision">{{dateLabel(directory.checks[s.id].at)}}</small>
+            </td>
             <td>{{ usedBy(s.id)?.join('、') || '暂无引用' }}</td>
             <td>
               <button @click="edit(s)">{{ s.id === 'ledger' ? '检查' : '编辑' }}</button
@@ -761,6 +765,10 @@ perform(refresh).then(() => {
             <ul v-if="sourceDetail.detail.checks.length">
               <li v-for="check in sourceDetail.detail.checks" :key="check.revision">
                 {{ dateLabel(check.body.at) }} · 用户 {{ check.actor }} · 连接修订 {{ check.body.sourceRevision }} · {{ checkLabels[check.body.state] }}
+                <details v-if="check.body.views?.length">
+                  <summary>查看 {{check.body.views.length}} 个视图的检查结果</summary>
+                  <p v-for="v in check.body.views" :key="v.view">{{v.view}} · {{v.state === 'READY' ? v.fieldCount + ' 个字段' : checkLabels[v.state]}} · {{v.millis}} ms</p>
+                </details>
               </li>
             </ul>
             <p v-else>暂无检查记录</p>

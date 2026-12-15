@@ -108,6 +108,13 @@ def verify_center(call, slow_test):
     asset = manage("source", source=dict(name="订单", binding="orders"))
     key = asset["id"]
     assert manage("connection", id=key)["checks"][0]["body"]["state"] == "READY"
+    manage("diagnose", 409, id=key, revision=0)
+    manage("diagnose", 400, id=key, revision=1, view="unregistered")
+    call("data/manage", dict(action="diagnose",id=key,revision=1), "analyst", 403)
+    diagnosis=manage("diagnose", id=key, revision=1)
+    assert diagnosis["state"] == "READY" and diagnosis["sourceRevision"] == 1
+    assert any(r["view"]=="orders_v" and r["fieldCount"]==4 for r in diagnosis["views"])
+    assert manage("connection",id=key)["checks"][0]["body"]==diagnosis
     manage("source", 409, id=key, revision=0, source=asset["body"])
     manage("inspect", 403, id=key, view="sales_batch_v")
     fields = manage("inspect", id=key, view="orders_v")
@@ -219,6 +226,7 @@ def verify_center(call, slow_test):
     call("data/access", dict(revision=4, policy=dict(grant, modelFields=grant["modelFields"] | {ident + "@2": ["cents"]})), "manager")
     assert call("data/preview", dict(selection, version=2), "member")["rows"][0].keys() == {"cents"}
     paused = manage("disableSource", id=key, revision=1)
+    manage("diagnose", 409, id=key, revision=paused["revision"])
     call("explore", q, "member", 403)
     manage("enableSource", id=key, revision=paused["revision"])
     assert call("explore", q, "member")["total"]["value"] == 15000000
