@@ -187,6 +187,10 @@ class Datasets {
 		var definition = release.definition();
 		var source = sources.get(definition.source());
 		if (release.retired() || source == null || source.disabled()) return null;
+		if (definition.join() != null && definition.join().source() != null) {
+			var right = sources.get(definition.join().source());
+			if (right == null || right.disabled()) return null;
+		}
 		if (release.legacy() && allColumns(actor)
 			&& (editor(actor) || reviewer(actor) || actor.datasets().contains(release.ref()))) return definition;
 		if (!release.legacy() && (editor(actor) || reviewer(actor))) return definition;
@@ -269,8 +273,8 @@ class Datasets {
 				throw SalesScope.denied();
 			}
 		}
-		var source = source(actor.tenant(), release.definition().source());
-		var definition = projection(actor, release, Map.of(release.definition().source(), source));
+		var available = sources(actor.tenant()).stream().collect(Collectors.toMap(Asset::id, Asset::body));
+		var definition = projection(actor, release, available);
 		if (definition == null) throw SalesScope.denied();
 		return definition;
 	}
@@ -292,18 +296,35 @@ class Datasets {
 		return withJoin(actor.tenant(), definition, join -> {
 			checkShape(definition, join);
 			var params = ScopedView.parameters(actor);
-			join.requireUnique(params, true);
-			return action.apply(join.table());
+			return executeJoin(join, params, ready -> action.apply(ready.table()));
 		});
+	}
+
+	private <T> T executeJoin(ModelJoin join, Map<String,Object> params, Function<ModelJoin,T> action) {
+		if (join.definition().join().source() != null) return Federation.run(join, params, action);
+		join.requireUnique(params, true);
+		return action.apply(join);
 	}
 
 	private <T> T withJoin(long tenant, Definition definition, Function<ModelJoin, T> action) {
 		var relation = definition.join();
 		if (relation.view() == null || relation.leftKey() == null || relation.rightKey() == null
-			|| relation.kind() == null || relation.view().equals(definition.view())) throw SalesPlan.invalid();
+			|| relation.kind() == null || relation.source() == null && relation.view().equals(definition.view())) throw SalesPlan.invalid();
 		var source = source(tenant, definition.source());
 		if (source.disabled()) throw SalesScope.denied();
-		if ("ledger".equals(source.binding()) || FileSources.isBinding(source.binding())) throw SalesPlan.invalid();
+		if ("ledger".equals(source.binding())) throw SalesPlan.invalid();
+		if (relation.source() != null) {
+			var right = source(tenant, relation.source());
+			if (right.disabled()) throw SalesScope.denied();
+			if ("ledger".equals(right.binding()) || right.binding().equals(source.binding())) throw SalesPlan.invalid();
+			var result = warehouse.use(tenant, source.binding(), definition.view(), main ->
+				warehouse.use(tenant, right.binding(), relation.view(), related ->
+					action.apply(new ModelJoin(main, related, definition))));
+			if (!source.equals(source(tenant, definition.source())) || !right.equals(source(tenant, relation.source())))
+				throw Metadata.conflict();
+			return result;
+		}
+		if (FileSources.isBinding(source.binding())) throw SalesPlan.invalid();
 		T result = warehouse.join(tenant, source.binding(), definition.view(), relation.view(),
 			(main, related) -> action.apply(new ModelJoin(main, related, definition)));
 		if (!source.equals(source(tenant, definition.source()))) throw Metadata.conflict();
@@ -329,7 +350,8 @@ class Datasets {
 		return use(tenant, sales(tenant), action);
 	}
 
-	private Definition validate(long tenant, Definition d, boolean publishing) {
+	private Definition validate(Actor actor, Definition d, boolean publishing) {
+		long tenant = actor.tenant();
 		checkDefinition(d);
 		var source = source(tenant, d.source());
 		if (source.disabled()) throw SalesScope.denied();
@@ -338,7 +360,10 @@ class Datasets {
 		} else {
 			withJoin(tenant, d, join -> {
 				checkFields(d, join.available());
-				if (publishing) join.requireUnique(Map.of("tenant", tenant), false);
+				if (publishing) {
+					join.requireUnique(Map.of("tenant", tenant), false);
+					if (d.join().source() != null) executeJoin(join, ScopedView.parameters(actor), ready -> ready.summary(ScopedView.parameters(actor)));
+				}
 				return d;
 			});
 		}
@@ -409,7 +434,7 @@ class Datasets {
 			}
 			case "save", "submit" -> {
 				boolean submit = "submit".equals(command.action());
-				var body = validate(tenant, command.dataset(), submit);
+				var body = validate(actor, command.dataset(), submit);
 				var old = command.id() == null ? new Dataset(null, null, 0, null, false)
 					: meta.require(tenant, "dataset", command.id(), Dataset.class).body();
 				if (submit && !label(body.grain())) throw SalesPlan.invalid();
@@ -570,7 +595,7 @@ class Datasets {
 				new Dataset(current.draft(), current.published(), current.version(), null, current.retired()));
 		}
 		if (!"approve".equals(command.action())) throw SalesPlan.invalid();
-		var approved = validate(tenant, current.draft(), true);
+		var approved = validate(actor, current.draft(), true);
 		if (current.published() != null) {
 			var previous = legacy(item);
 			if (meta.find(tenant, "dataset-release", previous.ref(), Release.class).isEmpty())
@@ -581,11 +606,15 @@ class Datasets {
 		return meta.save(actor, "dataset", item.id(), item.revision(), new Dataset(approved, approved, release.version(), null, false));
 	}
 
+	private static boolean references(Definition d, String id) {
+		return id.equals(d.source()) || d.join() != null && id.equals(d.join().source());
+	}
+
 	private void ensureUnused(long tenant, String id) {
 		if (assets(tenant).stream().map(Asset::body)
-			.anyMatch(d -> id.equals(d.draft().source()) || d.published() != null && !d.retired() && id.equals(d.published().source()))
+			.anyMatch(d -> references(d.draft(), id) || d.published() != null && !d.retired() && references(d.published(), id))
 			|| meta.list(tenant, "dataset-release", Release.class).stream().map(Asset::body)
-				.anyMatch(r -> !r.retired() && id.equals(r.definition().source()))) throw Metadata.conflict();
+				.anyMatch(r -> !r.retired() && references(r.definition(), id))) throw Metadata.conflict();
 	}
 
 	private <T> T inspect(Actor actor, String id, int version, Function<ScopedView, T> read) {
@@ -625,8 +654,8 @@ class Datasets {
 			// 校验后的预览与计数共享同一条数据库连接。
 			checkFields(d, join.available());
 			var params = ScopedView.parameters(actor);
-			join.requireUnique(params, true);
-			return new JoinPreview(sample(scoped(actor, d, join.table())), join.summary(params));
+			return executeJoin(join, params, ready ->
+				new JoinPreview(sample(scoped(actor, d, ready.table())), ready.summary(params)));
 		});
 	}
 

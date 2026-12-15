@@ -116,11 +116,25 @@ const engineOptions = computed(() => [...new Set(directory.value?.bindings.map((
 const link = (key: string) => directory.value?.sources.find((s) => s.id === key)?.body
 const editableSources = computed(() => directory.value?.sources.filter((s) => !s.body.disabled || s.id === source.value) ?? [])
 const views = computed(() => connection(link(source.value)?.binding ?? '')?.views ?? [])
-const relatedViews = computed(() => views.value.filter((item) => item !== view.value))
+const peers = computed(() => editableSources.value.filter(s => !s.body.disabled && s.body.binding !== 'ledger' && s.body.binding !== link(source.value)?.binding))
+const relatedViews = computed(() => relation.value.source
+  ? connection(link(relation.value.source)?.binding ?? '')?.views ?? []
+  : views.value.filter(item => item !== view.value))
+function switchPeer(event: Event) {
+  relation.value.source = (event.target as HTMLSelectElement).value || undefined
+  relation.value.view = relation.value.source ? relatedViews.value[0] ?? '' : ''
+  changeRelated()
+}
+function family(type: string) {
+  const t = type.toUpperCase()
+  if (['VARCHAR','CHARACTER VARYING','TEXT','NVARCHAR','STRING','VARCHAR2'].includes(t)) return 'text'
+  if (['NUMERIC','DECIMAL','INT','INTEGER','INT2','INT4','INT8','BIGINT','TINYINT','SMALLINT'].includes(t)) return 'number'
+  return t === 'DATE' ? 'date' : ''
+}
 const mainFields = computed(() => fields.value.filter((f) => !Object.hasOwn(relatedFields.value, f.key)))
 const rightKeys = computed(() => {
   const left = mainFields.value.find((f) => f.key === relation.value.leftKey)
-  return fields.value.filter((f) => Object.hasOwn(relatedFields.value, f.key) && f.type === left?.type)
+  return fields.value.filter((f) => Object.hasOwn(relatedFields.value, f.key) && left && (relation.value.source ? family(f.type) && family(f.type) === family(left.type) : f.type === left.type))
 })
 const results = computed(
   () =>
@@ -163,7 +177,7 @@ const affected = computed(
 )
 const usedBy = (id: string) =>
   directory.value?.datasets
-    .filter((d) => [d.body.published, d.body.draft].some((def) => def?.source === id))
+    .filter((d) => [d.body.published, d.body.draft].some((def) => def?.source === id || def?.join?.source === id))
     .map((d) => (d.body.draft ?? d.body.published)?.name)
 function checkStatus(item: Asset<Source>) {
   if (item.body.disabled) return 'disabled'
@@ -222,6 +236,7 @@ async function perform(task: () => Promise<void>) {
     error.value =
       code === 409
         ? '记录已被修改或仍有引用，请刷新后重试。'
+        : code === 413 ? '跨源输入过大，请减少选用字段，或在源端缩小视图。'
         : code === 422 ? '关联视图中的匹配字段有重复值。请先整理为每个键一条记录，再继续。'
         : code === 400
           ? '请检查字段名称、类型、授权选项与数据视图。'
@@ -354,11 +369,11 @@ function inspect(saved?: Definition) {
     selected.value = (saved?.fields ?? schema).map((f) => f.key).filter((key) => fields.value.some((f) => f.key === key))
   })
 }
-function readFields(view: string) {
-  return api<Field[]>('data/manage', { action: 'inspect', revision: 0, id: source.value, view })
+function readFields(view: string, id = source.value) {
+  return api<Field[]>('data/manage', { action: 'inspect', revision: 0, id, view })
 }
 async function loadRelated(saved?: Definition) {
-  const schema = await readFields(relation.value.view)
+  const schema = await readFields(relation.value.view, relation.value.source)
   const used = new Set(mainFields.value.map((f) => f.key))
   const origins = new Map(Object.entries(saved?.relatedFields ?? {}).map(([alias, key]) => [key, alias]))
   const related: Field[] = []
@@ -753,7 +768,7 @@ perform(refresh).then(() => {
             <p v-if="reviewing.body.draft.join">
               {{ joinLabels[reviewing.body.draft.join.kind] }} ·
               {{ reviewing.body.draft.view }}.{{ reviewing.body.draft.join.leftKey }} =
-              {{ reviewing.body.draft.join.view }}.{{ reviewing.body.draft.join.rightKey }}
+              {{ link(reviewing.body.draft.join.source || reviewing.body.draft.source)?.name }} / {{ reviewing.body.draft.join.view }}.{{ reviewing.body.draft.join.rightKey }}
             </p>
             <div class="review">
               <b>发布差异</b>
@@ -902,7 +917,14 @@ perform(refresh).then(() => {
                 <option v-for="v in views" :key="v">{{ v }}</option>
               </select></label
             >
-            <template v-if="relatedViews.length || relation.view">
+            <template v-if="source !== 'ledger' && (peers.length || relatedViews.length || relation.view)">
+              <label>关联数据源
+                <select aria-label="关联数据源" :value="relation.source ?? ''" @change="switchPeer">
+                  <option value="">当前连接</option>
+                  <option v-for="s in peers" :key="s.id" :value="s.id">{{ s.body.name }} · {{ connection(s.body.binding)?.engine }}</option>
+                </select>
+              </label>
+              <p v-if="relation.source" class="join-note">跨源多对一 · 两端分别过滤权限，每侧最多 10,000 行。请预览匹配率，两个来源的更新时间可能不同。</p>
               <label>关联视图
                 <select v-model="relation.view" aria-label="关联视图" @change="changeRelated">
                   <option value="">无（单表）</option>
@@ -986,6 +1008,7 @@ perform(refresh).then(() => {
             <section v-if="joinPreview" aria-label="关联预览">
               <p>主视图 {{ joinPreview.summary.mainRows }} 行 · 关联结果 {{ joinPreview.summary.resultRows }} 行 ·
                 未匹配 {{ joinPreview.summary.unmatchedRows }} 行（其中空关联键 {{ joinPreview.summary.emptyKeys }} 行）</p>
+                <p v-if="joinPreview.summary.mainRows">匹配率 {{ ((1 - joinPreview.summary.unmatchedRows / joinPreview.summary.mainRows) * 100).toFixed(1) }}% · {{ relation.kind === 'LEFT' ? '未匹配的关联列显示为空' : '未匹配记录将从结果中移除' }}</p>
               <div class="table">
                 <table v-if="joinPreview.preview.rows.length">
                   <thead><tr><th v-for="field in joinPreview.preview.fields" :key="field.key">{{ field.name }}</th></tr></thead>

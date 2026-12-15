@@ -6,6 +6,8 @@ StaffOS 商业智能子产品 1.3，产品键 `analytics`。支持[智能报告�
 
 [实现方案](docs/analytics/README.md) · [分析任务设计](docs/analytics/analysis-task.md) · **[本次实现和验收](docs/analytics/analysis-implementation.md)** · [数据连接与数据模型计划](docs/analytics/connections-modeling-plan.md) · [十个平台对比](docs/analytics/benchmark.md) · [工程设计](docs/analytics/engineering.md) · [Quick BI 调研](docs/analytics/research.md)
 
+[跨源建模与核对](docs/analytics/data-center.md#跨源关联) 支持用另一个受控连接补齐维度，在预览和正式查询时核对权限、匹配率和键唯一性。
+
 ## 先看效果
 
 当前源码在 1.3 基础上增加了按任务组织的工作台。构建后，在「深度分析」输入“上周销售额是多少”，选择扣除退款的净销售额，再下钻华东、点「只看线上」。回到第一步看华北，原来的华东分支仍可打开。用「继续分析」重算最近步骤，在「作品」找已保存的路径和看板。没有合适的数据时，到「待办」提交用途。入口由当前许可和数据范围决定。

@@ -253,14 +253,14 @@ def verify_center(call, slow_test):
 
 
 def verify_file_connection(call):
-    def form(region="华东"):
+    def form(region="华东", content="金额,日期\n42,2026-12-09"):
         boundary = "--dataagent-source-fixture"
         parts = [
             f'{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'
             for key, value in dict(name="CSV 验收", engine="CSV", region=region, channel="线上").items()
         ]
         parts.append(f'{boundary}\r\nContent-Disposition: form-data; name="file"; filename="orders.csv"\r\n'
-                     "Content-Type: text/csv\r\n\r\n金额,日期\n42,2026-12-09\n\r\n")
+                     f"Content-Type: text/csv\r\n\r\n{content}\n\r\n")
         parts.append(boundary + "--\r\n")
         return "".join(parts).encode()
 
@@ -273,6 +273,44 @@ def verify_file_connection(call):
     assert any(field["name"] == "金额" and field["role"] == "MEASURE" for field in fields)
     call("data/manage", dict(action="deleteSource", id=source["id"], revision=1), "manager")
     assert source["id"] not in {item["id"] for item in call("data", sid="manager")["sources"]}
+    orders = next(s for s in call("data", sid="manager")["sources"] if s["body"]["binding"] == "orders")
+    def manage(action, expected=200, revision=0, **values):
+        return call("data/manage", dict(action=action, revision=revision, **values), "manager", expected)
+
+    def model(csv):
+        right = call("data/import", form(content=csv), "manager")
+        main = manage("inspect", id=orders["id"], view="join_sample_v")
+        fields = manage("inspect", id=right["id"], view="imported")
+        category = next(f for f in fields if f["key"] == "col_2")
+        return dict(name="跨源商品分类", source=orders["id"], view="join_sample_v", grain="每行一笔订单",
+                    fields=[next(f for f in main if f["key"] == "cents"), dict(category, key="related_label")],
+                    join=dict(source=right["id"], view="imported", leftKey="product_id", rightKey="col_1", kind="LEFT"),
+                    relatedFields={"related_label":"col_2"})
+
+    duplicate = model("编号,分类\n10,设备\n10,重复")
+    manage("previewJoin", 422, dataset=duplicate)
+    manage("deleteSource", revision=1, id=duplicate["join"]["source"])
+    d = model("编号,分类\n10,设备\n20,配件")
+    peer = d["join"]["source"]
+    manage("previewJoin", 403, dataset=dict(d, join=dict(d["join"], source="missing")))
+    manage("previewJoin", 400, dataset=dict(d, join=dict(d["join"], rightKey="col_2")))
+    preview = manage("previewJoin", dataset=d)
+    assert preview["summary"]["unmatchedRows"] == 1 and preview["summary"]["resultRows"] == 3, preview
+    assert manage("previewJoin", dataset=dict(d, join=dict(d["join"], kind="INNER")))["summary"]["resultRows"] == 2
+    saved = manage("submit", dataset=d)
+    call("data/publish", dict(action="approve", id=saved["id"], revision=1), "reviewer")
+    manage("deleteSource", 409, revision=1, id=peer)
+    spec = dict(name="跨源销售金额", aliases=[], meaning="订单口径", unit="分", dataset=saved["id"], version=1, op="SUM", field="cents")
+    metric = call("metrics/edit", dict(action="submit", revision=0, spec=spec), "manager")
+    call("metrics/review", dict(id=metric["id"], revision=1, approve=True, evidence="按分类核对"), "reviewer")
+    query = dict(metric=metric["id"]+"@1", groups=["related_label"], filters={})
+    result = call("explore", query, "manager")
+    assert {r["labels"][0]:r["value"] for r in result["rows"]} == {"设备":10000,"配件":20000,None:3000}
+    manage("disableSource", revision=1, id=peer)
+    call("explore", query, "manager", 403)
+    manage("enableSource", revision=2, id=peer)
+    assert call("explore", query, "manager")["total"]["value"] == 33000
+    print("PostgreSQL × CSV 关联、预览、复核、分类汇总与双侧依赖校验通过")
     print("StaffOS 文件导入权限、区域限制、类型解析和清理验证通过")
 
 

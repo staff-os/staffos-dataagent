@@ -19,7 +19,8 @@ record ModelJoin(Table main, Table related, Definition definition) {
 		LEFT, INNER
 	}
 
-	record Relation(String view, String leftKey, String rightKey, Kind kind) {
+	record Relation(String view, String leftKey, String rightKey, Kind kind,
+		@com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String source) {
 	}
 
 	record Summary(long mainRows, long emptyKeys, long unmatchedRows, long resultRows) {
@@ -31,7 +32,13 @@ record ModelJoin(Table main, Table related, Definition definition) {
 		var relation = definition.join();
 		var leftKey = left.get(relation.leftKey());
 		var rightKey = right.get(relation.rightKey());
-		if (leftKey == null || rightKey == null || !leftKey.type().equals(rightKey.type())) throw SalesPlan.invalid();
+		if (leftKey == null || rightKey == null) throw SalesPlan.invalid();
+		if (relation.source() == null) {
+			if (!leftKey.type().equals(rightKey.type())) throw SalesPlan.invalid();
+		} else {
+			var family = Federation.family(leftKey.type());
+			if (family.isEmpty() || !family.equals(Federation.family(rightKey.type()))) throw SalesPlan.invalid();
+		}
 		for (var entry : definition.relatedFields().entrySet()) {
 			String alias = entry.getKey();
 			Field column = right.get(entry.getValue());

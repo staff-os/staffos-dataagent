@@ -1,7 +1,7 @@
 export interface Asset<T> { id: string; revision: number; owner: number; body: T }
 export interface Field { key: string; name: string; role: string; type: string; description?: string }
 export interface Source { name: string; binding: string; purpose?: string; disabled?: boolean }
-export interface Relation { view: string; leftKey: string; rightKey: string; kind: 'LEFT' | 'INNER' }
+export interface Relation { source?: string; view: string; leftKey: string; rightKey: string; kind: 'LEFT' | 'INNER' }
 export interface Definition {
   name: string; source: string; view: string; fields: Field[]; grain?: string
   join?: Relation
